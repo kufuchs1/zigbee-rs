@@ -85,6 +85,32 @@ pub const MAX_PAN_ID_CONFLICT_REPORT_THRESHOLD: u8 = 63;
 /// from the first one it counted: one minute, as `EmberZNet` does.
 pub const PAN_ID_CONFLICT_REPORT_WINDOW_US: u32 = 60_000_000;
 
+/// Reports from one reporter that move the network on their own.
+///
+/// Fewer distinct reporters than the threshold reported the conflict: a real
+/// conflict that only one router can see (a network of one router, or the
+/// foreign network at its edge) keeps being reported.
+pub const PAN_ID_CONFLICT_SINGLE_REPORTER_REPORTS: u8 = 3;
+
+/// How long the reports of [`PAN_ID_CONFLICT_SINGLE_REPORTER_REPORTS`] span
+/// at least.
+///
+/// Ten minutes, so one burst from a buggy router, or a corrupt beacon it
+/// heard again and again, does not move the network.
+pub const PAN_ID_CONFLICT_SINGLE_REPORTER_SPAN_US: u32 = 600_000_000;
+
+/// How long one reporter's reports count from the first of them: an hour (a
+/// microsecond clock of 32 bits wraps after 71 minutes); a report later than
+/// that starts its count over.
+pub const PAN_ID_CONFLICT_SINGLE_REPORTER_HORIZON_US: u32 = 3_600_000_000;
+
+/// Reporters whose repeated reports the network manager follows at a time.
+const MAX_REPEATING_REPORTERS: usize = 4;
+
+/// Distinct reporters counted in one window: the largest threshold
+/// ([`MAX_PAN_ID_CONFLICT_REPORT_THRESHOLD`]), which starts the count over.
+const MAX_COUNTED_REPORTERS: usize = 63;
+
 /// The IEEE address that means "unknown" in an address map entry.
 const NULL_IEEE: IeeeAddress = [0_u8; 8];
 /// The IEEE address a device uses when it has to name an unknown destination.
@@ -120,43 +146,112 @@ enum NetworkReport {
 }
 
 /// The network manager's count of PAN identifier conflict reports: the
-/// reports within [`PAN_ID_CONFLICT_REPORT_WINDOW_US`] of the first one
-/// counted, against the threshold that moves the network.
-#[derive(Debug, Clone, Copy)]
+/// distinct reporters within [`PAN_ID_CONFLICT_REPORT_WINDOW_US`] of the
+/// first one counted, against the threshold that moves the network, and
+/// each reporter's repeated reports for the single-reporter fallback.
+///
+/// `EmberZNet` counts every report, so one router that keeps reporting (a
+/// bug, or a corrupt beacon that passed its CRC check) moves the network,
+/// the most disruptive event a home network can have. Here a report counts
+/// once per reporter within the window; a conflict only one router sees
+/// still moves the network once that router has reported it
+/// [`PAN_ID_CONFLICT_SINGLE_REPORTER_REPORTS`] times over at least
+/// [`PAN_ID_CONFLICT_SINGLE_REPORTER_SPAN_US`].
+#[derive(Debug, Clone)]
 pub(crate) struct PanIdConflictReports {
-    /// Reports counted in the current window.
-    count:           u8,
-    /// Reports that move the network (1 to
+    /// Each reporter's reports, for the single-reporter fallback.
+    repeats:         heapless::Vec<RepeatedReports, MAX_REPEATING_REPORTERS>,
+    /// The distinct reporters of the current window.
+    reporters:       heapless::Vec<ShortAddress, MAX_COUNTED_REPORTERS>,
+    /// Distinct reporters that move the network (1 to
     /// [`MAX_PAN_ID_CONFLICT_REPORT_THRESHOLD`]).
     threshold:       u8,
     /// Monotonic time of the first report of the current window, µs.
     window_start_us: u32,
 }
 
+/// One reporter's reports since the first of them.
+#[derive(Debug, Clone, Copy)]
+struct RepeatedReports {
+    /// Monotonic time of the first report counted, µs.
+    first_us: u32,
+    /// The reporter: the Network Report's NWK source.
+    reporter: ShortAddress,
+    /// Reports counted since `first_us`.
+    reports:  u8,
+}
+
 impl PanIdConflictReports {
     /// No report counted, the [`DEFAULT_PAN_ID_CONFLICT_REPORT_THRESHOLD`].
     pub(crate) const fn new() -> Self {
-        Self { count: 0, threshold: DEFAULT_PAN_ID_CONFLICT_REPORT_THRESHOLD, window_start_us: 0 }
+        Self {
+            repeats:         heapless::Vec::new(),
+            reporters:       heapless::Vec::new(),
+            threshold:       DEFAULT_PAN_ID_CONFLICT_REPORT_THRESHOLD,
+            window_start_us: 0,
+        }
     }
 
-    /// Count a report at `now_us`: whether it reaches the threshold, which
-    /// starts the count over. A report later than the window after the
-    /// first one counted starts a new window.
-    const fn note(&mut self, now_us: u32) -> bool {
-        if self.count == 0 || now_us.wrapping_sub(self.window_start_us) >= PAN_ID_CONFLICT_REPORT_WINDOW_US {
-            self.count = 0;
+    /// Count a report from `reporter` at `now_us`: whether it moves the
+    /// network, which starts every count over. A report later than the
+    /// window after the first one counted starts a new window.
+    fn note(&mut self, reporter: ShortAddress, now_us: u32) -> bool {
+        if self.reporters.is_empty() || now_us.wrapping_sub(self.window_start_us) >= PAN_ID_CONFLICT_REPORT_WINDOW_US {
+            self.reporters.clear();
             self.window_start_us = now_us;
         }
-        self.count = self.count.saturating_add(1);
-        if self.count < self.threshold {
-            return false;
+        // The window holds fewer reporters than the largest threshold: the
+        // one that reaches the threshold starts the count over.
+        if !self.reporters.contains(&reporter) && self.reporters.push(reporter).is_err() {
+            log::warn!("[NWK] PAN ID conflict reporters: no room for 0x{:04X}", reporter.get());
         }
-        self.count = 0;
-        true
+        if self.reporters.len() >= usize::from(self.threshold) || self.single_reporter_repeats(reporter, now_us) {
+            self.restart();
+            return true;
+        }
+        false
     }
 
+    /// Distinct reporters counted in the current window.
+    const fn reporters(&self) -> usize { self.reporters.len() }
+
     /// Forget the reports counted so far.
-    pub(crate) const fn restart(&mut self) { self.count = 0; }
+    pub(crate) fn restart(&mut self) {
+        self.reporters.clear();
+        self.repeats.clear();
+    }
+
+    /// Count `reporter`'s report at `now_us` towards the single-reporter
+    /// fallback: whether it has now reported often and long enough.
+    fn single_reporter_repeats(&mut self, reporter: ShortAddress, now_us: u32) -> bool {
+        let fresh = RepeatedReports { first_us: now_us, reporter, reports: 0 };
+        let index = if let Some(index) = self.repeats.iter().position(|repeats| repeats.reporter == reporter) {
+            index
+        } else {
+            if self.repeats.is_full()
+                && let Some(oldest) = self
+                    .repeats
+                    .iter()
+                    .enumerate()
+                    .max_by_key(|&(_, repeats)| now_us.wrapping_sub(repeats.first_us))
+                    .map(|(index, _)| index)
+            {
+                self.repeats.swap_remove(oldest);
+            }
+            // Room was made above.
+            self.repeats.push(fresh).unwrap_or_default();
+            self.repeats.len().saturating_sub(1)
+        };
+        let Some(repeats) = self.repeats.get_mut(index) else {
+            return false;
+        };
+        if now_us.wrapping_sub(repeats.first_us) >= PAN_ID_CONFLICT_SINGLE_REPORTER_HORIZON_US {
+            *repeats = fresh;
+        }
+        repeats.reports = repeats.reports.saturating_add(1);
+        repeats.reports >= PAN_ID_CONFLICT_SINGLE_REPORTER_REPORTS
+            && now_us.wrapping_sub(repeats.first_us) >= PAN_ID_CONFLICT_SINGLE_REPORTER_SPAN_US
+    }
 }
 
 /// What resolving a conflict on this device's own address requires.
@@ -358,15 +453,17 @@ impl<M: MacDriver> NwkLayer<M> {
     /// update broadcast can still reach the network on the old PAN identifier.
     ///
     /// The manager acts once [`Self::pan_id_conflict_report_threshold`]
-    /// reports arrived within [`PAN_ID_CONFLICT_REPORT_WINDOW_US`] of the
-    /// first one counted (`EmberZNet`'s `PAN_ID_CONFLICT_REPORT_THRESHOLD`:
-    /// a corrupt beacon that passed its CRC check makes one router report a
-    /// conflict that is not there).
+    /// distinct reporters (the reports' NWK sources) reported a conflict
+    /// within [`PAN_ID_CONFLICT_REPORT_WINDOW_US`] of the first one counted
+    /// (`EmberZNet`'s `PAN_ID_CONFLICT_REPORT_THRESHOLD`, which counts every
+    /// report: a corrupt beacon that passed its CRC check makes one router
+    /// report a conflict that is not there), or once one reporter repeated
+    /// it often and long enough ([`PanIdConflictReports`]).
     ///
     /// Returns the update to broadcast, which the async command path sends.
     #[cfg(feature = "router")]
-    pub(crate) fn handle_network_report(&mut self, payload: &[u8]) -> Option<PanIdUpdate> {
-        match self.network_report(payload) {
+    pub(crate) fn handle_network_report(&mut self, reporter: ShortAddress, payload: &[u8]) -> Option<PanIdUpdate> {
+        match self.network_report(reporter, payload) {
             NetworkReport::Update(update) => Some(update),
             NetworkReport::Counted | NetworkReport::Ignored => None,
         }
@@ -501,7 +598,7 @@ impl<M: MacDriver> NwkLayer<M> {
     }
 
     /// [`Self::handle_network_report`], with why there is no update.
-    fn network_report(&mut self, payload: &[u8]) -> NetworkReport {
+    fn network_report(&mut self, reporter: ShortAddress, payload: &[u8]) -> NetworkReport {
         if !self.can_route() {
             return NetworkReport::Ignored;
         }
@@ -524,10 +621,11 @@ impl<M: MacDriver> NwkLayer<M> {
             return NetworkReport::Ignored;
         }
         let now_us = self.mac.monotonic_micros();
-        if !self.pan_id_conflict_reports.note(now_us) {
+        if !self.pan_id_conflict_reports.note(reporter, now_us) {
             log::info!(
-                "[NWK] PAN ID conflict reported; {} of {} reports within a minute",
-                self.pan_id_conflict_reports.count,
+                "[NWK] PAN ID conflict reported by 0x{:04X}; {} of {} reporters within a minute",
+                reporter.get(),
+                self.pan_id_conflict_reports.reporters(),
                 self.pan_id_conflict_reports.threshold,
             );
             return NetworkReport::Counted;
@@ -723,9 +821,9 @@ impl<M: MacDriver> NwkLayer<M> {
     /// `observed` is the list of PAN identifiers seen in the neighborhood,
     /// which R22 recommends building from an active scan.
     ///
-    /// The network manager counts its own report as one from a router
-    /// ([`Self::pan_id_conflict_report_threshold`]): below the threshold
-    /// nothing is sent.
+    /// The network manager counts its own report as one from a router, its
+    /// own address the reporter ([`Self::pan_id_conflict_report_threshold`]):
+    /// below the threshold nothing is sent.
     ///
     /// # Errors
     ///
@@ -746,7 +844,8 @@ impl<M: MacDriver> NwkLayer<M> {
             }
             let mut payload = [0_u8; 9 + 2 * MAX_PAN_ID_CONFLICT_REPORT];
             let len = report.serialize(&mut payload).ok_or(NwkStatus::FrameTooLong)?;
-            return match self.network_report(payload.get(..len).ok_or(NwkStatus::FrameTooLong)?) {
+            let own = self.nib.network_address;
+            return match self.network_report(own, payload.get(..len).ok_or(NwkStatus::FrameTooLong)?) {
                 NetworkReport::Update(update) => self.send_pan_id_update(update).await,
                 NetworkReport::Counted => Ok(()),
                 NetworkReport::Ignored => Err(NwkStatus::InvalidRequest),
@@ -805,7 +904,7 @@ impl<M: MacDriver> NwkLayer<M> {
     /// [`NwkStatus::InvalidParameter`] for 0 or more than
     /// [`MAX_PAN_ID_CONFLICT_REPORT_THRESHOLD`]; nothing changes.
     #[inline]
-    pub const fn set_pan_id_conflict_report_threshold(&mut self, threshold: u8) -> Result<(), NwkStatus> {
+    pub fn set_pan_id_conflict_report_threshold(&mut self, threshold: u8) -> Result<(), NwkStatus> {
         if threshold == 0 || threshold > MAX_PAN_ID_CONFLICT_REPORT_THRESHOLD {
             return Err(NwkStatus::InvalidParameter);
         }
@@ -859,6 +958,11 @@ mod tests {
     const CHILD_IEEE: IeeeAddress = [0x33; 8];
     const PAN: PanId = PanId::new(0x1234);
     const EPID: IeeeAddress = [0xE0; 8];
+    /// A second reporter of a PAN identifier conflict.
+    #[cfg(feature = "router")]
+    const OTHER_ROUTER: ShortAddress = ShortAddress::new(0x4444);
+    #[cfg(feature = "router")]
+    const OTHER_ROUTER_IEEE: IeeeAddress = [0x44; 8];
 
     fn block_on<F>(future: F) -> F::Output
     where
@@ -1359,19 +1463,29 @@ mod tests {
         assert!(manager.pending_pan_id().is_none());
     }
 
-    /// A network manager with a threshold of two (`EmberZNet`'s
-    /// `PAN_ID_CONFLICT_REPORT_THRESHOLD`, bellows writes 2) moves the
-    /// network at the second report within a minute of the first, not at
-    /// the first; reports further apart start the count over.
-    #[test]
+    /// A network manager with the threshold `threshold` and the router
+    /// neighbours `PEER` and `OTHER_ROUTER`.
     #[cfg(feature = "router")]
-    fn the_manager_moves_the_network_at_the_threshold_within_a_minute() {
+    fn manager_with_threshold(threshold: u8) -> NwkLayer<mock::Mac> {
         let mut manager = node(DeviceType::Coordinator);
         manager.nib_mut().network_address = ShortAddress::COORDINATOR;
         manager.nib_mut().set_nwk_update_id(1);
         router_neighbour(&mut manager, PEER, PEER_IEEE);
-        assert_eq!(manager.pan_id_conflict_report_threshold(), DEFAULT_PAN_ID_CONFLICT_REPORT_THRESHOLD);
-        assert_eq!(manager.set_pan_id_conflict_report_threshold(2), Ok(()));
+        router_neighbour(&mut manager, OTHER_ROUTER, OTHER_ROUTER_IEEE);
+        assert_eq!(manager.set_pan_id_conflict_report_threshold(threshold), Ok(()));
+        manager
+    }
+
+    /// A network manager with a threshold of two (`EmberZNet`'s
+    /// `PAN_ID_CONFLICT_REPORT_THRESHOLD`, bellows writes 2) moves the
+    /// network once a second reporter reports within a minute of the first
+    /// report, not at the first; reports further apart start the count
+    /// over.
+    #[test]
+    #[cfg(feature = "router")]
+    fn the_manager_moves_the_network_at_the_threshold_within_a_minute() {
+        assert_eq!(node(DeviceType::Coordinator).pan_id_conflict_report_threshold(), 1);
+        let mut manager = manager_with_threshold(2);
         assert_eq!(manager.pan_id_conflict_report_threshold(), 2);
         let report = assert_some!(pan_id_report(EPID, &[PAN]));
 
@@ -1379,15 +1493,82 @@ mod tests {
         assert!(manager.pending_pan_id_broadcast.is_none(), "one report is below the threshold");
         assert!(manager.pending_pan_id().is_none());
         assert_eq!(manager.nib().nwk_update_id(), Some(1));
-        // The second report a minute later starts a new count.
+        // The second reporter a minute later starts a new count.
         block_on(manager.mac_mut().delay_micros(PAN_ID_CONFLICT_REPORT_WINDOW_US));
-        deliver_numbered(&mut manager, PEER, NwkCommandId::NetworkReport, &report, 2);
+        deliver_numbered(&mut manager, OTHER_ROUTER, NwkCommandId::NetworkReport, &report, 2);
         assert!(manager.pending_pan_id_broadcast.is_none(), "the first report's minute has passed");
-        // The third within its minute reaches the threshold.
+        // Another reporter within its minute reaches the threshold.
         block_on(manager.mac_mut().delay_micros(PAN_ID_CONFLICT_REPORT_WINDOW_US - 1));
         deliver_numbered(&mut manager, PEER, NwkCommandId::NetworkReport, &report, 3);
-        assert!(manager.pending_pan_id_broadcast.is_some(), "two reports within a minute");
+        assert!(manager.pending_pan_id_broadcast.is_some(), "two reporters within a minute");
         assert!(manager.pending_pan_id().is_some());
+    }
+
+    /// One router that keeps reporting a conflict within a minute (a bug, or
+    /// a corrupt beacon it heard again and again) is one reporter: it does
+    /// not move the network however often it reports (`EmberZNet` counts
+    /// every report).
+    #[test]
+    #[cfg(feature = "router")]
+    fn one_reporter_repeating_within_a_minute_does_not_move_the_network() {
+        let mut manager = manager_with_threshold(2);
+        let report = assert_some!(pan_id_report(EPID, &[PAN]));
+        for seq in 1..=10_u8 {
+            deliver_numbered(&mut manager, PEER, NwkCommandId::NetworkReport, &report, seq);
+            block_on(manager.mac_mut().delay_micros(5_000_000));
+        }
+        assert!(manager.pending_pan_id_broadcast.is_none(), "one reporter is below the threshold");
+        assert!(manager.pending_pan_id().is_none());
+        assert_eq!(manager.nib().nwk_update_id(), Some(1));
+        // A second reporter within the minute makes two.
+        deliver_numbered(&mut manager, OTHER_ROUTER, NwkCommandId::NetworkReport, &report, 11);
+        assert!(manager.pending_pan_id_broadcast.is_some(), "two reporters within a minute");
+    }
+
+    /// A conflict only one router sees still moves the network once that
+    /// router has reported it three times over at least ten minutes, within
+    /// an hour of its first report; three reports in a shorter span, or
+    /// spread over more than an hour, do not.
+    #[test]
+    #[cfg(feature = "router")]
+    fn one_reporter_repeating_over_ten_minutes_moves_the_network() {
+        let mut manager = manager_with_threshold(2);
+        let report = assert_some!(pan_id_report(EPID, &[PAN]));
+        let minutes = |count: u32| count * 60_000_000;
+
+        // Three reports within nine minutes.
+        deliver_numbered(&mut manager, PEER, NwkCommandId::NetworkReport, &report, 1);
+        block_on(manager.mac_mut().delay_micros(minutes(4)));
+        deliver_numbered(&mut manager, PEER, NwkCommandId::NetworkReport, &report, 2);
+        block_on(manager.mac_mut().delay_micros(minutes(5)));
+        deliver_numbered(&mut manager, PEER, NwkCommandId::NetworkReport, &report, 3);
+        assert!(manager.pending_pan_id_broadcast.is_none(), "three reports within nine minutes");
+        // Ten minutes after the first.
+        block_on(manager.mac_mut().delay_micros(minutes(1)));
+        deliver_numbered(&mut manager, PEER, NwkCommandId::NetworkReport, &report, 4);
+        assert!(manager.pending_pan_id_broadcast.is_some(), "a conflict the one reporter keeps seeing");
+        assert_eq!(PAN_ID_CONFLICT_SINGLE_REPORTER_SPAN_US, minutes(10));
+
+        // Reports an hour apart start over each time.
+        let mut far_apart = manager_with_threshold(2);
+        for seq in 1..=4_u8 {
+            deliver_numbered(&mut far_apart, PEER, NwkCommandId::NetworkReport, &report, seq);
+            block_on(far_apart.mac_mut().delay_micros(minutes(61)));
+        }
+        assert!(far_apart.pending_pan_id_broadcast.is_none(), "reports more than an hour apart");
+        assert_eq!(PAN_ID_CONFLICT_SINGLE_REPORTER_HORIZON_US, minutes(60));
+    }
+
+    /// With the threshold of 1 (R22, and the NCP until the host writes one)
+    /// the first report moves the network.
+    #[test]
+    #[cfg(feature = "router")]
+    fn the_first_report_moves_the_network_at_a_threshold_of_one() {
+        let mut manager = manager_with_threshold(DEFAULT_PAN_ID_CONFLICT_REPORT_THRESHOLD);
+        let report = assert_some!(pan_id_report(EPID, &[PAN]));
+        deliver_numbered(&mut manager, PEER, NwkCommandId::NetworkReport, &report, 1);
+        assert!(manager.pending_pan_id_broadcast.is_some());
+        assert_eq!(usize::from(MAX_PAN_ID_CONFLICT_REPORT_THRESHOLD), MAX_COUNTED_REPORTERS);
     }
 
     /// The threshold takes 1 to 63 (`EmberZNet`'s bound); another value
@@ -1406,19 +1587,22 @@ mod tests {
     }
 
     /// The network manager's own conflict report counts as one from a
-    /// router: below the threshold it is counted, nothing is sent and no
-    /// error is reported; the next one moves the network.
+    /// router, itself the reporter: below the threshold it is counted,
+    /// nothing is sent and no error is reported; its own report again is
+    /// the same reporter, a router's report the second one, which moves the
+    /// network.
     #[test]
     #[cfg(feature = "router")]
     fn the_manager_s_own_report_counts_towards_the_threshold() {
-        let mut manager = node(DeviceType::Coordinator);
-        manager.nib_mut().network_address = ShortAddress::COORDINATOR;
-        manager.nib_mut().set_nwk_update_id(1);
-        assert_eq!(manager.set_pan_id_conflict_report_threshold(2), Ok(()));
+        let mut manager = manager_with_threshold(2);
         assert_eq!(block_on(manager.report_pan_id_conflict(&[PAN])), Ok(()));
         assert!(manager.mac().tx_history().is_empty(), "below the threshold nothing is sent");
         assert!(manager.pending_pan_id().is_none());
         assert_eq!(block_on(manager.report_pan_id_conflict(&[PAN])), Ok(()));
+        assert!(manager.pending_pan_id().is_none(), "the same reporter again");
+        let report = assert_some!(pan_id_report(EPID, &[PAN]));
+        deliver_numbered(&mut manager, PEER, NwkCommandId::NetworkReport, &report, 1);
+        block_on(manager.process_pending_routing());
         let record = assert_some!(manager.mac().tx_history().first(), "the update is broadcast");
         let (_, id, _) = assert_some!(parse_command(record.payload.as_slice()), "the frame parses");
         assert_eq!(id, u8::from(NwkCommandId::NetworkUpdate));

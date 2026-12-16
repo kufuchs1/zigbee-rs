@@ -485,13 +485,13 @@ impl<M: MacDriver> NwkLayer<M> {
     /// also retains the selected identifier for crash-safe persistence, but it
     /// is not eligible to run while the outbound broadcast remains pending.
     #[cfg(feature = "router")]
-    pub(crate) fn queue_pan_id_update_from_report(&mut self, payload: &[u8]) {
+    pub(crate) fn queue_pan_id_update_from_report(&mut self, reporter: ShortAddress, payload: &[u8]) {
         if self.pending_pan_id_broadcast.is_some() {
             return;
         }
 
         let previous_update_id = self.nib.nwk_update_id();
-        if let Some(update) = self.handle_network_report(payload) {
+        if let Some(update) = self.handle_network_report(reporter, payload) {
             self.nib.restore_nwk_update_id(previous_update_id);
             self.pending_pan_id_broadcast = Some(update);
         }

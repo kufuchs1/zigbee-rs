@@ -1236,7 +1236,7 @@ impl<M: MacDriver> NwkLayer<M> {
             // the manager would change PAN ID without telling anyone.
             #[cfg(feature = "router")]
             Some(NwkCommandId::NetworkReport) => {
-                self.queue_pan_id_update_from_report(cmd_payload);
+                self.queue_pan_id_update_from_report(src, cmd_payload);
             },
             // R22 §3.6.1.13.3: adopt the new PAN identifier after
             // nwkNetworkBroadcastDeliveryTime.
