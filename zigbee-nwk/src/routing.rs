@@ -568,6 +568,19 @@ impl Table {
         }
     }
 
+    /// Forget every route and route discovery, entry by entry: no
+    /// table-sized temporary (254 routes with `ncp-capacity`) on the stack
+    /// of a leave or reset.
+    #[inline]
+    pub fn clear(&mut self) {
+        for discovery in &mut self.discoveries {
+            *discovery = RouteDiscovery::empty();
+        }
+        for route in &mut self.routes {
+            *route = RouteEntry::empty();
+        }
+    }
+
     /// Clear a one-shot Route Record requirement after successful transmission.
     ///
     /// Low-RAM concentrators have no Route Record table and therefore require
@@ -1431,6 +1444,19 @@ mod tests {
         unsafe { Table::write_empty(storage.as_mut_ptr()) }
         // SAFETY: `write_empty` initialized both of the table's fields.
         let table = unsafe { storage.assume_init_ref() };
+        assert_eq!(format!("{:?}", table.routes), format!("{:?}", fresh.routes));
+        assert_eq!(format!("{:?}", table.discoveries), format!("{:?}", fresh.discoveries));
+    }
+
+    #[test]
+    #[cfg(feature = "router")]
+    fn a_cleared_routing_table_matches_new() {
+        let mut table = Table::new();
+        table.update_route(ShortAddress::new(0x1234), ShortAddress::new(0x5678), 3).unwrap_or_default();
+        table.add_discovery(RouteDiscovery { request_id: 7, ..RouteDiscovery::empty() }).unwrap_or_default();
+        assert_eq!(table.len(), 1);
+        table.clear();
+        let fresh = Table::new();
         assert_eq!(format!("{:?}", table.routes), format!("{:?}", fresh.routes));
         assert_eq!(format!("{:?}", table.discoveries), format!("{:?}", fresh.discoveries));
     }

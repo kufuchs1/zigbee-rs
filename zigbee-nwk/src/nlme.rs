@@ -19,7 +19,6 @@ use crate::{
     neighbor::{self, Relationship, link_cost_from_lqi},
     nib::Nib,
     nwk_commands::mac_refused,
-    routing,
     security::{self, NwkReplayCounter, NwkSecurityHeader, ReplayAdmission},
 };
 use zigbee_crypto::key_fingerprint;
@@ -614,7 +613,7 @@ impl<M: MacDriver> NwkLayer<M> {
         self.joined = false;
         self.neighbors.reset();
         self.address_map.clear();
-        self.routing = routing::Table::new();
+        self.routing.clear();
         // Conflict work belongs to the network being left: an address-conflict
         // announcement names an address this device no longer holds, and a
         // deferred PAN identifier switch would retune the radio away from
@@ -1226,7 +1225,7 @@ impl<M: MacDriver> NwkLayer<M> {
             self.nib = Nib::new();
             self.neighbors.reset();
             self.address_map.clear();
-            self.routing = routing::Table::new();
+            self.routing.clear();
             self.security = security::Context::new();
             self.joined = false;
             self.pending_conflicts.clear();
