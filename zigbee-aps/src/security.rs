@@ -407,6 +407,13 @@ pub struct ApsKeyPair {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct ApsLinkKeyEntry {
+    /// The key is a guess this Trust Center has not seen proven (the key the
+    /// root of a network it took over derives for a device of that network,
+    /// registered provisional): until a frame authenticates under it (its
+    /// incoming floor is committed), a frame of the partner is also tried
+    /// under the default global key, which a legacy device of that network
+    /// may hold instead (see [`Context::global_key_fallback_open`]).
+    pub global_key_fallback: bool,
     /// Incoming frame counter for replay protection.
     pub incoming_frame_counter: u32,
     /// Whether an authenticated incoming frame counter has been committed.
@@ -437,6 +444,7 @@ impl ApsLinkKeyEntry {
         partner_address: IeeeAddress,
     ) -> Self {
         Self {
+            global_key_fallback: false,
             incoming_frame_counter,
             incoming_frame_counter_valid,
             key,
@@ -445,6 +453,14 @@ impl ApsLinkKeyEntry {
             outgoing_frame_counter_limit,
             partner_address,
         }
+    }
+
+    /// It with [`Self::global_key_fallback`] set to `value`.
+    #[inline]
+    #[must_use = "the value is only built"]
+    pub const fn with_global_key_fallback(mut self, value: bool) -> Self {
+        self.global_key_fallback = value;
+        self
     }
 }
 
@@ -490,7 +506,10 @@ pub struct Context {
     /// (or a Trust Center whose APS counter restarted, e.g. after its own
     /// factory reset) is rejected until its counter passes the floor. The
     /// floor is dropped by [`Self::clear_keys`] (leave / factory reset) and
-    /// whenever the global key value changes.
+    /// whenever the global key value changes. An Update-Device under the
+    /// preconfigured global key is neither checked against nor advances it
+    /// (the reports of legacy routers, `apsde`'s
+    /// `ReplayDeferral::shares_global_floor`).
     global_replay_table:           heapless::Vec<ApsReplayCounter, MAX_ACTIVE_GLOBAL_REPLAY_DOMAINS>,
     /// Link key table.
     key_table:                     heapless::Vec<ApsLinkKeyEntry, MAX_KEY_TABLE_ENTRIES>,
@@ -516,6 +535,7 @@ impl Context {
             existing.outgoing_frame_counter_limit = entry.outgoing_frame_counter_limit;
             existing.incoming_frame_counter = entry.incoming_frame_counter;
             existing.incoming_frame_counter_valid = entry.incoming_frame_counter_valid;
+            existing.global_key_fallback = entry.global_key_fallback;
             if key_changed {
                 self.set_stale_incoming_floor(
                     entry.partner_address,
@@ -818,6 +838,20 @@ impl Context {
     pub fn find_key_mut(&mut self, partner: &IeeeAddress, key_type: ApsKeyType) -> Option<&mut ApsLinkKeyEntry> {
         let index = self.key_index(*partner, key_type)?;
         self.key_table.get_mut(index)
+    }
+
+    /// Whether a frame of `partner` is also tried under the default global
+    /// key although it has a key pair: its Trust Center link key is marked
+    /// [`ApsLinkKeyEntry::global_key_fallback`] and no frame has authenticated
+    /// under it yet. Once one has, the key is proven and the partner keeps to
+    /// it (no global-key fallback for a device with a key of its own).
+    #[inline]
+    #[must_use = "the answer is only read"]
+    pub fn global_key_fallback_open(&self, partner: &IeeeAddress) -> bool {
+        let default_key = &self.default_tc_link_key;
+        self.find_key(partner, ApsKeyType::TrustCenterLinkKey)
+            .filter(|entry| entry.global_key_fallback && !entry.incoming_frame_counter_valid)
+            .is_some_and(|entry| entry.key != *default_key)
     }
 
     /// The installed global outgoing counter reservation, if any
@@ -1306,6 +1340,7 @@ mod ccm_tests {
     /// A key-table entry for `partner` holding `[key; 16]`.
     const fn link_key_entry(partner: u8, key: u8, key_type: ApsKeyType) -> ApsLinkKeyEntry {
         ApsLinkKeyEntry {
+            global_key_fallback: false,
             partner_address: [partner; 8],
             key: [key; 16],
             key_type,
@@ -1462,6 +1497,7 @@ mod ccm_tests {
         let established = [0xA5; 8];
         let established_key = [0x5A; 16];
         assert_ok!(security.add_key(ApsLinkKeyEntry {
+            global_key_fallback: false,
             partner_address: established,
             key: established_key,
             key_type: ApsKeyType::ApplicationLinkKey,
@@ -1725,6 +1761,7 @@ mod key_table_capacity_tests {
         const fn entry(index: u16) -> ApsLinkKeyEntry {
             let [lo, hi] = index.to_le_bytes();
             ApsLinkKeyEntry {
+                global_key_fallback: false,
                 partner_address: [lo, hi, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A],
                 key: [lo; 16],
                 key_type: ApsKeyType::TrustCenterLinkKey,
@@ -1763,6 +1800,7 @@ mod key_table_capacity_tests {
         const fn entry(index: u16) -> ApsLinkKeyEntry {
             let [lo, hi] = index.to_le_bytes();
             ApsLinkKeyEntry {
+                global_key_fallback: false,
                 partner_address: [lo, hi, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A],
                 key: [lo; 16],
                 key_type: ApsKeyType::TrustCenterLinkKey,

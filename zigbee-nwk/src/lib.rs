@@ -2888,6 +2888,41 @@ impl<M: MacDriver> NwkLayer<M> {
         #[cfg(feature = "green-power")]
         write_field!(tx_alias, None);
     }
+
+    /// Another router reported to the Trust Center that `ieee`, an
+    /// end-device child of this node, joined or rejoined through it (an
+    /// admitted, authenticated Update-Device): the child moved. Sleepy end
+    /// devices (Aqara-class sensors after every coordinator reset) look for a
+    /// new parent without a NWK Leave and usually keep their short address,
+    /// so without this the stale entry would hold every unicast for the
+    /// device in this node's indirect queue, where it expires unpolled, until
+    /// the End Device Timeout (hours) aged the entry out. The child is evicted
+    /// with all coupled state, as an aged-out child
+    /// (the host hears a child that left); a router child is left to its Link
+    /// Status ageing. Returns the evicted short address.
+    ///
+    /// `EmberZNet` keeps such a child until it times out; this is a
+    /// deliberate improvement. The report is APS-secured under the reporting
+    /// router's link key (or the global key of a legacy router), handled in
+    /// the receive step that heard it, so the child cannot have polled since.
+    #[cfg(feature = "router")]
+    #[inline]
+    pub fn yield_moved_child(&mut self, ieee: &IeeeAddress) -> Option<ShortAddress> {
+        if !self.can_route() {
+            return None;
+        }
+        let short = self
+            .neighbors
+            .find_by_ieee(ieee)
+            .filter(|entry| {
+                entry.relationship == Relationship::Child && entry.device_type == neighbor::DeviceType::EndDevice
+            })
+            .map(|entry| entry.network_address)?;
+        self.evict_child(short, *ieee);
+        host_event!(self.host_note_aged(&[short]));
+        log::info!("[NWK] End-device child 0x{:04X} moved to another parent: evicted", short.get());
+        Some(short)
+    }
 }
 
 /// The neighbor device type of a joining device with `capability`: a router

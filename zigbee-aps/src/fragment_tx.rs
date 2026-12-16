@@ -818,6 +818,7 @@ mod tests {
         aps.aib_mut().aps_trust_center_address = PEER_IEEE;
         aps.nwk_mut().update_neighbor_address(PEER, PEER_IEEE);
         assert_ok!(aps.security_mut().add_key(ApsLinkKeyEntry {
+            global_key_fallback: false,
             partner_address: PEER_IEEE,
             key,
             key_type: ApsKeyType::TrustCenterLinkKey,

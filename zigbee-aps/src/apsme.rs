@@ -784,6 +784,7 @@ impl<M: MacDriver> ApsLayer<M> {
                     return ApsStatus::InvalidParameter;
                 };
                 Some(ApsLinkKeyEntry {
+                    global_key_fallback: false,
                     partner_address: req.dst_address,
                     key: req.key,
                     key_type: req.key_type,

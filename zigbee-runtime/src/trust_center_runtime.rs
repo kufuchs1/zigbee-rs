@@ -46,7 +46,15 @@
 //!   forged one loses nothing, and never marks it departed, so it never makes
 //!   the device one to evict (see "Departed devices");
 //! * a command claiming the Trust Center's own address is dropped by the APS
-//!   layer.
+//!   layer;
+//! * a device whose key is the restored root's guess, not yet proven by a frame
+//!   under it, may still report under the global key (the APS layer tries it
+//!   after the guess): a legacy router of the restored network, which then
+//!   keeps the global key (`adopt_global_key_of_legacy_parent`); a proven key
+//!   never changes so. Its Update-Devices, like every Update-Device under the
+//!   global key, keep out of the one APS replay floor that key has for every
+//!   sender (the NWK replay floor of the hop that secured them still drops a
+//!   verbatim replay).
 //!
 //! # Departed devices
 //!
@@ -587,6 +595,49 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
             return Err(Error::NetworkKeyActivationFailed);
         }
         Ok(true)
+    }
+
+    /// A parent whose key is a provisional guess of the restored root
+    /// ([`Self::derive_unknown_ezsp_key`]: it secured-rejoined, and no frame
+    /// has proven the key yet) reported under the default global key, which
+    /// the APS layer still tries for it
+    /// ([`zigbee_aps::security::ApsLinkKeyEntry::global_key_fallback`]): a
+    /// legacy router of the restored network, which never held a key of its
+    /// own. It keeps the global key from now on, as a router that joined on it
+    /// does (origin `DefaultGlobal`, provisional), so the Trust Center secures
+    /// what it sends the router under the key the router holds, and no key is
+    /// derived for it again. Nothing is handed out or registered: the global
+    /// key proves nothing beyond the network key. A key that a frame proved
+    /// (verified) never changes this way. Stored once.
+    fn adopt_global_key_of_legacy_parent<M>(
+        &mut self,
+        device: &mut ZigbeeDevice<M>,
+        indication: &apsme::UpdateDeviceIndication,
+    ) -> Result<(), Error>
+    where
+        M: MacDriver,
+    {
+        let router = indication.source_address;
+        if indication.source_security != apsme::UpdateDeviceSecurity::DefaultGlobalLinkKey {
+            return Ok(());
+        }
+        let Some(entry) = self.table.device(&router).filter(|entry| has_unproven_derived_key(entry)).copied() else {
+            return Ok(());
+        };
+        let location = (entry.parent_address != [0; 8]).then_some((entry.parent_address, entry.short_address));
+        self.table.restore_link_key(
+            router,
+            DEFAULT_TC_LINK_KEY,
+            trust_center::KeyOrigin::DefaultGlobal,
+            trust_center::KeyAttributes::Provisional,
+            location,
+        )?;
+        if let Some(stored) = self.table.device_mut(&router) {
+            stored.join_timeout_remaining_secs = entry.join_timeout_remaining_secs;
+        }
+        self.upsert_table_device(device, router, false)?;
+        log::info!("[TC] {router:02X?} holds the global link key, not its derived one: kept on the global key");
+        Ok(())
     }
 
     /// Add one directional application-link-key request pair to the durable
@@ -1439,6 +1490,12 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     /// ([`zigbee_nwk::NwkLayer::note_device_joined_through`]); "device left"
     /// drops a route through that parent. A device that joined through this
     /// node is its child and needs neither.
+    ///
+    /// An end-device child of this node that another router reports admitted
+    /// moved there (a sleepy sensor that looked for a new parent without a
+    /// Leave): it is evicted first ([`ZigbeeDevice::yield_moved_child`]), so
+    /// its unicasts go through the new parent instead of waiting in this
+    /// node's indirect queue for a poll that never comes.
     fn follow_parent_route<M>(
         &self,
         device: &mut ZigbeeDevice<M>,
@@ -1457,9 +1514,8 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         else {
             return;
         };
-        let nwk_mut = device.aps_mut().nwk_mut();
         if indication.status == ApsUpdateDeviceStatus::DeviceLeft {
-            nwk_mut.note_device_left_parent(indication.device_short_address, parent);
+            device.aps_mut().nwk_mut().note_device_left_parent(indication.device_short_address, parent);
             return;
         }
         if matches!(
@@ -1472,7 +1528,19 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                 require_link_key_update: _,
             } | trust_center::Action::None
         ) {
-            nwk_mut.note_device_joined_through(indication.device_short_address, indication.device_address, parent);
+            if let Some(short) = device.yield_moved_child(&indication.device_address) {
+                log::info!(
+                    "[TC] {:02X?} (0x{:04X}) moved to parent {:02X?}",
+                    indication.device_address,
+                    short.get(),
+                    indication.source_address
+                );
+            }
+            device.aps_mut().nwk_mut().note_device_joined_through(
+                indication.device_short_address,
+                indication.device_address,
+                parent,
+            );
         }
     }
 
@@ -1742,6 +1810,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
             log::warn!("[TC] Ignoring Update-Device from an unregistered parent");
             return Ok(());
         }
+        self.adopt_global_key_of_legacy_parent(device, &indication)?;
         let private_key = self.rejoin_private_key(device, &mut policy, &indication);
         if self.superseded_departure(&indication) {
             log::warn!("[TC] Ignoring DeviceLeft for a superseded parent/address");
@@ -3793,6 +3862,14 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     }
 }
 
+/// Whether `entry` holds the key the restored root derives for it, not yet
+/// proven by a frame under it: the APS layer then still tries the default
+/// global key for the device.
+const fn has_unproven_derived_key(entry: &trust_center::Device) -> bool {
+    matches!(entry.key_origin, trust_center::KeyOrigin::EzspHashed)
+        && matches!(entry.key_attributes, trust_center::KeyAttributes::Provisional)
+}
+
 /// The live state, if any (a field-level borrow, so the other runtime
 /// fields stay usable).
 const fn live_ref(state: &PersistentTrustCenterState, live: bool) -> Option<&PersistentTrustCenterState> {
@@ -4018,7 +4095,8 @@ where
         reservation.current(),
         reservation.limit(),
         stored.device.ieee_address,
-    );
+    )
+    .with_global_key_fallback(has_unproven_derived_key(&stored.device));
     device.aps_mut().security_mut().add_key(entry).map_err(|_full| Error::KeyTableFull)
 }
 
@@ -6641,6 +6719,147 @@ mod tests {
         assert!(assert_some!(stored_device(runtime.store_mut(), CHILD_B)).network_key_pending);
         assert_eq!(assert_some!(stored_device(runtime.store_mut(), CHILD_A)).device.link_key, router_key);
         assert!(!device.mac().tx_history().is_empty(), "the network key goes out through the router");
+    }
+
+    /// A legacy router of the restored network (it holds only the global
+    /// link key) that secured-rejoined gets the key the root derives for it,
+    /// provisional: the APS layer keeps trying the global key for it. Its
+    /// next Update-Device under the global key keeps it on the global key
+    /// (no key derived for it again, stored once) and admits the joiner
+    /// through it. A verified derived key never changes that way.
+    #[cfg(feature = "ncp-capacity")]
+    #[test]
+    fn a_restored_legacy_router_keeps_the_global_key_its_reports_prove() {
+        use zigbee_aps::security::derive_ezsp_hashed_link_key;
+
+        let mut device = coordinator();
+        lenient(&mut device);
+        let router_short = assert_some!(add_sleepy_child(&mut device, CHILD_A));
+        let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
+        assert_ok!(block_on(runtime.initialize(&mut device)));
+        let root = [0x3C; 16];
+        assert_ok!(runtime.set_ezsp_hashed_link_key_root(&mut device, Some(root)));
+        assert_ok!(block_on(runtime.handle_indication(
+            &mut device,
+            apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                CHILD_A,
+                router_short,
+                TC,
+                ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin
+            )),
+        )));
+        let derived = derive_ezsp_hashed_link_key(&root, &CHILD_A);
+        let entry = assert_some!(device.aps().security().find_key(&CHILD_A, ApsKeyType::TrustCenterLinkKey));
+        assert_eq!(entry.key, derived);
+        assert!(entry.global_key_fallback, "an unproven derived key keeps the global key open");
+        assert!(device.aps().security().global_key_fallback_open(&CHILD_A));
+
+        assert_ok!(block_on(runtime.handle_indication(
+            &mut device,
+            update_through(
+                ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
+                apsme::UpdateDeviceSecurity::DefaultGlobalLinkKey,
+                router_short
+            ),
+        )));
+        let router = *assert_some!(runtime.table().device(&CHILD_A));
+        assert_eq!(router.key_origin, trust_center::KeyOrigin::DefaultGlobal);
+        assert_eq!(router.link_key, DEFAULT_TC_LINK_KEY);
+        assert_eq!((router.parent_address, router.short_address), (TC, router_short), "its location stays");
+        let stored = assert_some!(stored_device(runtime.store_mut(), CHILD_A));
+        assert_eq!(stored.device.key_origin, trust_center::KeyOrigin::DefaultGlobal);
+        let replaced = assert_some!(device.aps().security().find_key(&CHILD_A, ApsKeyType::TrustCenterLinkKey));
+        assert_eq!(replaced.key, DEFAULT_TC_LINK_KEY);
+        assert!(!replaced.global_key_fallback);
+        assert_eq!(assert_some!(runtime.table().device(&CHILD_B)).parent_address, CHILD_A, "the joiner is admitted");
+        // A later secured rejoin derives nothing for it again.
+        assert_ok!(block_on(runtime.handle_indication(
+            &mut device,
+            apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                CHILD_A,
+                router_short,
+                TC,
+                ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin
+            )),
+        )));
+        assert_eq!(assert_some!(runtime.table().device(&CHILD_A)).link_key, DEFAULT_TC_LINK_KEY);
+
+        // A proven (verified) derived key stays whatever the global key says.
+        let mut proven_device = coordinator();
+        lenient(&mut proven_device);
+        let proven_short = assert_some!(add_sleepy_child(&mut proven_device, CHILD_A));
+        let mut proven_runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
+        assert_ok!(block_on(proven_runtime.initialize(&mut proven_device)));
+        assert_ok!(proven_runtime.set_ezsp_hashed_link_key_root(&mut proven_device, Some(root)));
+        assert_ok!(block_on(proven_runtime.handle_indication(
+            &mut proven_device,
+            apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                CHILD_A,
+                proven_short,
+                TC,
+                ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin
+            )),
+        )));
+        proven_device.aps_mut().security_mut().commit_frame_counter(&CHILD_A, ApsKeyType::TrustCenterLinkKey, 5);
+        run_seconds(&mut proven_runtime, &mut proven_device, 1);
+        assert_ok!(block_on(proven_runtime.handle_indication(
+            &mut proven_device,
+            update_through(
+                ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
+                apsme::UpdateDeviceSecurity::DefaultGlobalLinkKey,
+                proven_short
+            ),
+        )));
+        let proven_router = *assert_some!(proven_runtime.table().device(&CHILD_A));
+        assert_eq!(proven_router.key_origin, trust_center::KeyOrigin::EzspHashed);
+        assert_eq!(proven_router.key_attributes, trust_center::KeyAttributes::Verified);
+        assert_eq!(proven_router.link_key, derived);
+    }
+
+    /// A sleepy child of the coordinator looks for a new parent without a
+    /// Leave (an Aqara-class sensor after a coordinator reset) and
+    /// secured-rejoins through a router, keeping its address: the router's
+    /// admitted Update-Device evicts the stale child entry (the child-table
+    /// snapshot changes), so unicasts to it no longer wait in the
+    /// coordinator's indirect queue. A refused rejoin evicts nothing.
+    #[test]
+    fn a_child_that_rejoined_through_a_router_is_no_longer_held_as_a_child() {
+        let router_short = ShortAddress::new(0x4C21);
+        let moved = ShortAddress::new(0x23D9);
+        let setup = |admit: bool| {
+            let mut device = coordinator();
+            lenient(&mut device);
+            device.bdb_mut().attributes_mut().trust_center_admit_secured_rejoins = admit;
+            device.bdb_mut().attributes_mut().trust_center_allow_rejoins = admit;
+            let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
+            let initialized = block_on(runtime.initialize(&mut device));
+            assert!(initialized.is_ok(), "{initialized:?}");
+            device.aps_mut().nwk_mut().update_neighbor_address(router_short, CHILD_A);
+            let capability = sleepy_capability();
+            assert_eq!(device.aps_mut().nwk_mut().handle_child_rejoin(moved, CHILD_B, capability, true), Ok(moved));
+            (device, runtime)
+        };
+        let held = |device: &ZigbeeDevice<mock::Mac>| {
+            device.aps().nwk().neighbor_table().children().any(|child| child.ieee_address == CHILD_B)
+        };
+        let rejoin = update_through(
+            ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
+            apsme::UpdateDeviceSecurity::DefaultGlobalLinkKey,
+            router_short,
+        );
+
+        // Refused (an unknown device, secured rejoins off): kept.
+        let (mut refusing, mut refusing_runtime) = setup(false);
+        assert_ok!(block_on(refusing_runtime.handle_indication(&mut refusing, rejoin)));
+        assert!(held(&refusing), "a refused rejoin does not move the child");
+
+        let (mut device, mut runtime) = setup(true);
+        assert!(held(&device));
+        let snapshot = device.aps().nwk().child_table_fingerprint();
+        assert_ok!(block_on(runtime.handle_indication(&mut device, rejoin)));
+        assert!(!held(&device), "the moved child is evicted");
+        assert_ne!(device.aps().nwk().child_table_fingerprint(), snapshot, "the child-table snapshot changes");
+        assert_eq!(assert_some!(runtime.table().device(&CHILD_B)).parent_address, CHILD_A);
     }
 
     /// A key-pair entry that is not the derived key (anyone holding the

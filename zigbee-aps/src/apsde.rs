@@ -102,6 +102,10 @@ const KEY_IDENTIFIER_SHIFT: u8 = 3;
 /// The highest short address of a single device; the addresses above it are
 /// broadcast addresses.
 const MAX_DEVICE_SHORT_ADDRESS: u16 = 0xFFF7;
+
+/// Keys a frame of one partner is tried under: its key pairs and the default
+/// global key ([`link_key_candidates`]).
+const MAX_KEY_CANDIDATES: usize = MAX_KEY_PAIRS_PER_PARTNER.strict_add(1);
 /// Octets of an APS command header (frame control and APS counter) and of an
 /// auxiliary header with extended nonce, which every link-key secured command
 /// frame starts with.
@@ -691,6 +695,30 @@ impl ReplayDeferral {
             Self::Data => DeferredReplays { data: Some(replay), ..DeferredReplays::default() },
             Self::Immediate => DeferredReplays::default(),
         }
+    }
+
+    /// Whether a frame that `origin` verified and that decrypted to
+    /// `plaintext` is checked against, and advances, the replay floor of
+    /// `origin`: every frame except an Update-Device command under the
+    /// preconfigured global key.
+    ///
+    /// That key has one floor for every sender (finding F15), and a router
+    /// without a key pair of its own (a legacy router of a network this Trust
+    /// Center took over, deliberately left unregistered) reports its joins,
+    /// rejoins and departures under it. With two or more such routers only the
+    /// one with the highest APS frame counter would get its reports through;
+    /// the others' would be dropped as replays, durably, and one frame with a
+    /// counter near the top, from anyone holding the network key, would shut
+    /// every legacy router out for good. The global key proves nothing beyond
+    /// the network key (anyone holding it can forge such a report with any
+    /// counter), so the shared floor protects nothing here; a verbatim replay
+    /// of a captured report is still dropped by the durable NWK replay floor
+    /// of the hop that secured it. Every other command and every data frame
+    /// under the global key keeps the shared floor.
+    fn shares_global_floor(self, origin: ApsKeyOrigin, plaintext: &[u8]) -> bool {
+        !(matches!(self, Self::Command { application_key: _, network_key: _ })
+            && origin == ApsKeyOrigin::PreconfiguredGlobal
+            && plaintext.first().copied().and_then(ApsCommandId::from_u8) == Some(ApsCommandId::UpdateDevice))
     }
 }
 
@@ -1298,6 +1326,7 @@ impl<M: MacDriver> ApsLayer<M> {
             return;
         }
         let entry = ApsLinkKeyEntry {
+            global_key_fallback: false,
             partner_address: partner_ieee,
             key: *key,
             key_type: ApsKeyType::ApplicationLinkKey,
@@ -1646,6 +1675,7 @@ impl<M: MacDriver> ApsLayer<M> {
             },
         );
         let entry = ApsLinkKeyEntry {
+            global_key_fallback: false,
             partner_address: tc_ieee,
             key: *key,
             key_type: ApsKeyType::TrustCenterLinkKey,
@@ -2444,6 +2474,14 @@ impl<M: MacDriver> ApsLayer<M> {
                 None
             },
         }
+    }
+
+    /// Whether a command of `source` under the default global key is refused
+    /// because `source` holds a unique Trust Center link key: not while that
+    /// key is an unproven guess that keeps the global key open
+    /// ([`security::Context::global_key_fallback_open`]).
+    fn refuses_global_key_of(&self, source: IeeeAddress) -> bool {
+        self.has_unique_trust_center_link_key(source) && !self.security.global_key_fallback_open(&source)
     }
 
     /// Which verified replay floor of an incoming frame of `frame_type` waits
@@ -3356,7 +3394,7 @@ impl<M: MacDriver> ApsLayer<M> {
         }
         let valid = security.aps_source == Some(source)
             && security.aps_key_identifier == Some(KEY_ID_DATA_KEY)
-            && (!self.has_unique_trust_center_link_key(source) || !security.used_default_link_key());
+            && (!self.refuses_global_key_of(source) || !security.used_default_link_key());
         if !valid {
             self.ignore_security_command();
         }
@@ -3451,8 +3489,20 @@ where
         log::debug!("[APS] decrypt ALL FAILED key_id={key_id} ct_len={}", ciphertext.len());
         return None;
     };
-    let deferred = deferral.deferred_replays(accepted.replay, accepted.replay_duplicate, decrypted_buf.payload());
-    if !accepted.replay_duplicate && deferred.is_empty() {
+    // An Update-Device under the preconfigured global key keeps out of the
+    // one floor every user of that key shares: see
+    // [`ReplayDeferral::shares_global_floor`].
+    let shared_floor = deferral.shares_global_floor(accepted.origin, decrypted_buf.payload());
+    let replay_duplicate = accepted.replay_duplicate && shared_floor;
+    if replay_duplicate {
+        log::warn!("[APS] Replay detected: frame counter {} from src", sec_hdr.frame_counter);
+    }
+    let deferred = if shared_floor {
+        deferral.deferred_replays(accepted.replay, replay_duplicate, decrypted_buf.payload())
+    } else {
+        DeferredReplays::default()
+    };
+    if shared_floor && !replay_duplicate && deferred.is_empty() {
         if !replay_commit(accepted.replay) {
             log::error!("[APS] Durable replay-counter commit failed");
             return None;
@@ -3466,7 +3516,7 @@ where
         global_link_key: accepted.global_link_key,
         key_origin: accepted.origin,
         key_identifier: key_id,
-        replay_duplicate: accepted.replay_duplicate,
+        replay_duplicate,
     })
 }
 
@@ -3780,20 +3830,30 @@ const fn is_remote_device_short(address: ShortAddress) -> bool {
 /// instead left an application link key with no replay protection at all
 /// (the Trust Center entry it checked did not exist, so every counter was
 /// accepted and every commit was a no-op).
+///
+/// A partner whose Trust Center link key is an unproven guess
+/// ([`security::Context::global_key_fallback_open`]) is tried under the
+/// default global key after its key pairs: a legacy device of a network this
+/// Trust Center took over holds that key instead.
 fn link_key_candidates(
     security: &security::Context,
     source: IeeeAddress,
-) -> heapless::Vec<(ApsKeyOrigin, AesKey), MAX_KEY_PAIRS_PER_PARTNER> {
+) -> heapless::Vec<(ApsKeyOrigin, AesKey), MAX_KEY_CANDIDATES> {
+    let default = (ApsKeyOrigin::PreconfiguredGlobal, *security.default_tc_link_key());
     let pairs = security.key_pairs_for(&source);
     if pairs.is_empty() {
         // Before the initial Network-Key transport the node does not know the
         // network security model, so it must be able to authenticate either
         // centralized or distributed commissioning.
-        let default = (ApsKeyOrigin::PreconfiguredGlobal, *security.default_tc_link_key());
         let distributed = security.distributed_security_link_key().map(|key| (ApsKeyOrigin::DistributedGlobal, *key));
         return iter::once(default).chain(distributed).collect();
     }
-    pairs.iter().map(|pair| (ApsKeyOrigin::KeyPair { partner: source, key_type: pair.key_type }, pair.key)).collect()
+    let fallback = security.global_key_fallback_open(&source).then_some(default);
+    pairs
+        .iter()
+        .map(|pair| (ApsKeyOrigin::KeyPair { partner: source, key_type: pair.key_type }, pair.key))
+        .chain(fallback)
+        .collect()
 }
 
 /// `address` unless it is the all-zero placeholder of an unknown device.
@@ -3863,9 +3923,6 @@ where
         let replay =
             ApsReplayCounter::from_verified(origin, source, &base_link_key, payload.security_header.frame_counter);
         let replay_duplicate = !security.check_replay_counter(&replay);
-        if replay_duplicate {
-            log::warn!("[APS] Replay detected: frame counter {} from src", payload.security_header.frame_counter);
-        }
         let (global_link_key, global_origin) = match origin {
             ApsKeyOrigin::PreconfiguredGlobal => (Some(GlobalLinkKey::Default), true),
             ApsKeyOrigin::DistributedGlobal => (Some(GlobalLinkKey::Distributed), true),
@@ -4345,6 +4402,7 @@ mod tests {
         let unique_key = [0xA5; 16];
         let mut security = security::Context::new();
         assert_ok!(security.add_key(ApsLinkKeyEntry {
+            global_key_fallback: false,
             partner_address: trust_center,
             key: unique_key,
             key_type: ApsKeyType::TrustCenterLinkKey,
@@ -4361,6 +4419,7 @@ mod tests {
     #[cfg(feature = "global-aps-counter")]
     fn global_test_entry(partner: [u8; 8], key: [u8; 16]) -> ApsLinkKeyEntry {
         ApsLinkKeyEntry {
+            global_key_fallback: false,
             partner_address: partner,
             key,
             key_type: ApsKeyType::TrustCenterLinkKey,
@@ -4443,6 +4502,7 @@ mod tests {
         aps.nwk_mut().nib_mut().set_frame_counter_reservation(0x2000, 0x2400);
         for partner in [first, second] {
             assert_ok!(aps.security_mut().add_key(ApsLinkKeyEntry {
+                global_key_fallback: false,
                 partner_address: partner,
                 key: default_key,
                 key_type: ApsKeyType::TrustCenterLinkKey,
@@ -4503,6 +4563,7 @@ mod tests {
         aps.nwk_mut().nib_mut().outgoing_frame_counter = 0x1200;
         let key = [0xA5; 16];
         assert_ok!(aps.security_mut().add_key(ApsLinkKeyEntry {
+            global_key_fallback: false,
             partner_address: TC_IEEE,
             key,
             key_type: ApsKeyType::TrustCenterLinkKey,
@@ -4542,6 +4603,7 @@ mod tests {
         let application_key = [0xA3; 16];
         let partner = [0x44; 8];
         assert_ok!(aps.security_mut().add_key(ApsLinkKeyEntry {
+            global_key_fallback: false,
             partner_address: partner,
             key: application_key,
             key_type: ApsKeyType::ApplicationLinkKey,
@@ -4690,6 +4752,7 @@ mod tests {
 
         let key = [0xA5; 16];
         assert_ok!(aps.security_mut().add_key(ApsLinkKeyEntry {
+            global_key_fallback: false,
             partner_address: TC_IEEE,
             key,
             key_type: ApsKeyType::TrustCenterLinkKey,
@@ -4828,6 +4891,7 @@ mod tests {
         );
         let parent_key = [0x6A; 16];
         assert_ok!(aps.security_mut().add_key(ApsLinkKeyEntry {
+            global_key_fallback: false,
             partner_address: PARENT_IEEE,
             key: parent_key,
             key_type: ApsKeyType::TrustCenterLinkKey,
@@ -4888,6 +4952,7 @@ mod tests {
         let parent_tclk = [0x72; 16];
         for (address, key) in [(CHILD_IEEE, child_tclk), (PARENT_IEEE, parent_tclk)] {
             assert_ok!(aps.security_mut().add_key(ApsLinkKeyEntry {
+                global_key_fallback: false,
                 partner_address: address,
                 key,
                 key_type: ApsKeyType::TrustCenterLinkKey,
@@ -4941,6 +5006,7 @@ mod tests {
         let candidate_key = [0x6B; 16];
         // The previous key's committed floor is carried into the candidate.
         assert_ok!(aps.security_mut().add_key(ApsLinkKeyEntry {
+            global_key_fallback: false,
             partner_address: CHILD_IEEE,
             key: [0x6A; 16],
             key_type: ApsKeyType::TrustCenterLinkKey,
@@ -4950,6 +5016,7 @@ mod tests {
             incoming_frame_counter_valid: true,
         }));
         assert_ok!(aps.security_mut().add_key(ApsLinkKeyEntry {
+            global_key_fallback: false,
             partner_address: CHILD_IEEE,
             key: candidate_key,
             key_type: ApsKeyType::TrustCenterLinkKey,
@@ -5004,6 +5071,7 @@ mod tests {
         aps.nwk_mut().update_neighbor_address(CHILD_SHORT, CHILD_IEEE);
         let key = [0x6B; 16];
         let entry = ApsLinkKeyEntry {
+            global_key_fallback: false,
             partner_address: CHILD_IEEE,
             key,
             key_type: ApsKeyType::TrustCenterLinkKey,
@@ -5080,6 +5148,7 @@ mod tests {
         );
         let child_key = [0x6C; 16];
         assert_ok!(aps.security_mut().add_key(ApsLinkKeyEntry {
+            global_key_fallback: false,
             partner_address: CHILD_IEEE,
             key: child_key,
             key_type: ApsKeyType::TrustCenterLinkKey,
@@ -5211,6 +5280,7 @@ mod tests {
         aps.nwk_mut().update_neighbor_address(CHILD_SHORT, CHILD_IEEE);
         let key = [0x77; 16];
         assert_ok!(aps.security_mut().add_key(ApsLinkKeyEntry {
+            global_key_fallback: false,
             partner_address: CHILD_IEEE,
             key,
             key_type: ApsKeyType::TrustCenterLinkKey,
@@ -5273,6 +5343,7 @@ mod tests {
         let mut unique = aps_node(DeviceType::Router, LOCAL_SHORT);
         unique.aib_mut().aps_trust_center_address = TC_IEEE;
         assert_ok!(unique.security.add_key(ApsLinkKeyEntry {
+            global_key_fallback: false,
             partner_address: TC_IEEE,
             key: unique_key,
             key_type: ApsKeyType::TrustCenterLinkKey,
@@ -5347,6 +5418,7 @@ mod tests {
         let mut aps = aps_node(DeviceType::Router, LOCAL_SHORT);
         let link_key = [0x6C; 16];
         assert_ok!(aps.security_mut().add_key(ApsLinkKeyEntry {
+            global_key_fallback: false,
             partner_address: CHILD_IEEE,
             key: link_key,
             key_type: ApsKeyType::ApplicationLinkKey,
@@ -5768,6 +5840,201 @@ mod tests {
         // `clear_keys` (the network is left) forgets the root.
         hashed.security_mut().clear_keys();
         assert!(hashed.security().ezsp_hashed_link_key_root().is_none());
+    }
+
+    /// Legacy routers of a network this Trust Center took over report under
+    /// the preconfigured global key without a key pair of their own. Their
+    /// Update-Devices keep out of the one replay floor that key has for every
+    /// sender: a router with a lower APS frame counter than another is still
+    /// heard (and nothing is committed durably for them), while every other
+    /// command under the global key keeps the shared floor.
+    #[test]
+    #[cfg(feature = "router")]
+    fn update_devices_of_legacy_routers_share_no_global_key_replay_floor() {
+        use core::cell::Cell;
+
+        const HIGH_ROUTER: IeeeAddress = [0x45; 8];
+        let update_command = |status: ApsUpdateDeviceStatus| {
+            let mut command = [0_u8; 12];
+            command[0] = u8::from(ApsCommandId::UpdateDevice);
+            command[1..9].copy_from_slice(&CHILD_IEEE);
+            command[9..11].copy_from_slice(&CHILD_SHORT.get().to_le_bytes());
+            command[11] = u8::from(status);
+            command
+        };
+        let secured = |aps: &ApsLayer<mock::Mac>, source: IeeeAddress, command: &[u8], frame_counter: u32| {
+            let global = *aps.security().default_tc_link_key();
+            let mut frame = [0_u8; 80];
+            let written = build_tc_secured_command_frame(
+                aps.security(),
+                &SecuredCommand {
+                    ack_request: false,
+                    aps_counter: 3,
+                    command,
+                    frame_counter,
+                    key_identifier: KEY_ID_DATA_KEY,
+                    link_key: &global,
+                    src_ieee: source,
+                },
+                &mut frame,
+            );
+            written.and_then(|len| frame.get(..len)).map(<[u8]>::to_vec)
+        };
+        let durable = Cell::new(0_usize);
+        let receive = |aps: &mut ApsLayer<mock::Mac>, source: IeeeAddress, short: u16, frame: &[u8]| {
+            let mut scratch = ApsFrameBuffer::new();
+            let mut commit = |_replay: ApsReplayCounter| {
+                durable.set(durable.get().saturating_add(1));
+                true
+            };
+            aps.process_incoming_aps_frame_with_replay_commit(
+                IncomingNwkFrame::new(
+                    frame,
+                    ShortAddress::new(short),
+                    ShortAddress::COORDINATOR,
+                    200,
+                    IncomingNwkSecurity::new(true, Some(source)),
+                ),
+                &mut scratch,
+                &mut commit,
+            );
+            let indication = aps.take_pending_security_indication();
+            aps.complete_security_indication_persistence();
+            indication
+        };
+        let mut aps = aps_node(DeviceType::Coordinator, ShortAddress::COORDINATOR);
+        aps.aib_mut().aps_trust_center_address = LOCAL_IEEE;
+
+        // The router with the higher counter reports first, then the one
+        // with the lower counter: both are heard.
+        let high = assert_some!(secured(
+            &aps,
+            HIGH_ROUTER,
+            &update_command(ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin),
+            0xFFFF_FFF0
+        ));
+        let indication = assert_some!(receive(&mut aps, HIGH_ROUTER, 0x4456, &high));
+        assert!(matches!(indication, apsme::SecurityIndication::UpdateDevice(report)
+            if report.source_address == HIGH_ROUTER
+                && report.source_security == apsme::UpdateDeviceSecurity::DefaultGlobalLinkKey));
+        for (counter, status) in
+            [(10, ApsUpdateDeviceStatus::StandardDeviceTrustCenterRejoin), (11, ApsUpdateDeviceStatus::DeviceLeft)]
+        {
+            let low = assert_some!(secured(&aps, UPDATE_ORIGINATOR, &update_command(status), counter));
+            let heard = assert_some!(receive(&mut aps, UPDATE_ORIGINATOR, 0x4455, &low));
+            assert!(
+                matches!(heard, apsme::SecurityIndication::UpdateDevice(report)
+                    if report.source_address == UPDATE_ORIGINATOR && report.status == status),
+                "the lower counter of another legacy router is no replay: {heard:?}"
+            );
+        }
+        assert_eq!(durable.get(), 0, "no Update-Device commits a replay floor durably");
+        let probe = ApsReplayCounter::from_verified(
+            ApsKeyOrigin::PreconfiguredGlobal,
+            UPDATE_ORIGINATOR,
+            aps.security().default_tc_link_key(),
+            1,
+        );
+        assert!(aps.security().check_replay_counter(&probe), "the shared floor did not move");
+
+        // Every other command under the global key keeps the shared floor.
+        let request = [u8::from(ApsCommandId::RequestKey), 0x04];
+        let first = assert_some!(secured(&aps, HIGH_ROUTER, &request, 500));
+        assert!(receive(&mut aps, HIGH_ROUTER, 0x4456, &first).is_some());
+        let older = assert_some!(secured(&aps, UPDATE_ORIGINATOR, &request, 400));
+        assert_eq!(receive(&mut aps, UPDATE_ORIGINATOR, 0x4455, &older), None, "a Request-Key below the shared floor");
+        assert!(
+            !aps.security().check_replay_counter(&probe),
+            "a Request-Key under the global key moved the shared floor"
+        );
+    }
+
+    /// A legacy router of a network this Trust Center took over holds the
+    /// default global key, while the Trust Center registered the key the
+    /// taken-over root derives for it (a secured rejoin): while that key is
+    /// an unproven guess marked for the global-key fallback, the router's
+    /// Update-Device under the global key still authenticates and is reported
+    /// as such. Without the mark, or once a frame proved the derived key, a
+    /// device with a key of its own gets no global-key fallback.
+    #[test]
+    #[cfg(feature = "router")]
+    fn unproven_derived_key_keeps_the_global_key_of_a_legacy_router() {
+        const ROUTER_SHORT: ShortAddress = ShortAddress::new(0x4455);
+        assert_eq!(size_of::<ApsLinkKeyEntry>(), 40, "the fallback mark fits the entry's padding");
+        let derived = [0x6D; 16];
+        let mut command = [0_u8; 12];
+        command[0] = u8::from(ApsCommandId::UpdateDevice);
+        command[1..9].copy_from_slice(&CHILD_IEEE);
+        command[9..11].copy_from_slice(&CHILD_SHORT.get().to_le_bytes());
+        command[11] = u8::from(ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin);
+        let secured = |aps: &ApsLayer<mock::Mac>, key: &AesKey, frame_counter: u32| {
+            let mut frame = [0_u8; 80];
+            let written = build_tc_secured_command_frame(
+                aps.security(),
+                &SecuredCommand {
+                    ack_request: false,
+                    aps_counter: 3,
+                    command: &command,
+                    frame_counter,
+                    key_identifier: KEY_ID_DATA_KEY,
+                    link_key: key,
+                    src_ieee: UPDATE_ORIGINATOR,
+                },
+                &mut frame,
+            );
+            written.and_then(|len| frame.get(..len)).map(<[u8]>::to_vec)
+        };
+        let receive = |aps: &mut ApsLayer<mock::Mac>, frame: &[u8]| {
+            let mut scratch = ApsFrameBuffer::new();
+            aps.process_incoming_aps_frame(
+                frame,
+                ROUTER_SHORT,
+                ShortAddress::COORDINATOR,
+                200,
+                IncomingNwkSecurity::new(true, Some(UPDATE_ORIGINATOR)),
+                &mut scratch,
+            );
+            let indication = aps.take_pending_security_indication();
+            aps.complete_security_indication_persistence();
+            if let apsme::SecurityIndication::UpdateDevice(update) = indication? {
+                Some(update.source_security)
+            } else {
+                None
+            }
+        };
+        let tc = |fallback: bool| {
+            let mut aps = aps_node(DeviceType::Coordinator, ShortAddress::COORDINATOR);
+            aps.aib_mut().aps_trust_center_address = LOCAL_IEEE;
+            let entry =
+                ApsLinkKeyEntry::new(0, false, derived, ApsKeyType::TrustCenterLinkKey, 0, 0x400, UPDATE_ORIGINATOR)
+                    .with_global_key_fallback(fallback);
+            let added = aps.security_mut().add_key(entry);
+            assert!(added.is_ok(), "{added:?}");
+            aps
+        };
+
+        // Not marked: a device with a key of its own is not heard under the
+        // global key.
+        let mut strict = tc(false);
+        let global = *strict.security().default_tc_link_key();
+        let strict_frame = assert_some!(secured(&strict, &global, 20));
+        assert_eq!(receive(&mut strict, &strict_frame), None);
+
+        // Marked and unproven: the global key is tried after the key pair.
+        let mut legacy = tc(true);
+        assert!(legacy.security().global_key_fallback_open(&UPDATE_ORIGINATOR));
+        let legacy_frame = assert_some!(secured(&legacy, &global, 21));
+        assert_eq!(receive(&mut legacy, &legacy_frame), Some(apsme::UpdateDeviceSecurity::DefaultGlobalLinkKey));
+        let unproven = assert_some!(legacy.security().find_key(&UPDATE_ORIGINATOR, ApsKeyType::TrustCenterLinkKey));
+        assert!(!unproven.incoming_frame_counter_valid, "a global-key frame proves nothing of the derived key");
+
+        // A frame under the derived key proves it: the fallback closes.
+        let mut proven = tc(true);
+        let derived_frame = assert_some!(secured(&proven, &derived, 22));
+        assert_eq!(receive(&mut proven, &derived_frame), Some(apsme::UpdateDeviceSecurity::LinkKey));
+        assert!(!proven.security().global_key_fallback_open(&UPDATE_ORIGINATOR));
+        let late_frame = assert_some!(secured(&proven, &global, 23));
+        assert_eq!(receive(&mut proven, &late_frame), None);
     }
 
     /// A security command that names this Trust Center's own address as
@@ -6235,6 +6502,7 @@ mod tests {
         aps.aib_mut().aps_trust_center_address = TC_IEEE;
         let public_key = *aps.security.default_tc_link_key();
         assert_ok!(aps.security.add_key(ApsLinkKeyEntry {
+            global_key_fallback: false,
             partner_address: TC_IEEE,
             key: [0x77; 16],
             key_type: ApsKeyType::TrustCenterLinkKey,
@@ -6354,6 +6622,7 @@ mod tests {
             let mut aps = aps_node(DeviceType::Router, LOCAL_SHORT);
             aps.aib_mut().aps_trust_center_address = TC_IEEE;
             assert_ok!(aps.security_mut().add_key(ApsLinkKeyEntry {
+                global_key_fallback: false,
                 partner_address: TC_IEEE,
                 key: [0x5A; 16],
                 key_type: ApsKeyType::TrustCenterLinkKey,
@@ -6540,6 +6809,7 @@ mod tests {
         // (for example by a pre-R21 compatibility path), it is not unique and
         // must never authenticate Confirm-Key.
         assert_ok!(aps.security_mut().add_key(ApsLinkKeyEntry {
+            global_key_fallback: false,
             partner_address: TC_IEEE,
             key: global_key,
             key_type: ApsKeyType::TrustCenterLinkKey,
@@ -6599,6 +6869,7 @@ mod tests {
         let mut aps = aps_node(DeviceType::EndDevice, LOCAL_SHORT);
         aps.aib_mut().aps_trust_center_address = TC_IEEE;
         assert_ok!(aps.security_mut().add_key(ApsLinkKeyEntry {
+            global_key_fallback: false,
             partner_address: TC_IEEE,
             key: UNIQUE_TCLK,
             key_type: ApsKeyType::TrustCenterLinkKey,
@@ -6642,6 +6913,7 @@ mod tests {
         let mut aps = aps_node(DeviceType::EndDevice, LOCAL_SHORT);
         aps.aib_mut().aps_trust_center_address = TC_IEEE;
         assert_ok!(aps.security_mut().add_key(ApsLinkKeyEntry {
+            global_key_fallback: false,
             partner_address: TC_IEEE,
             key: UNIQUE_TCLK,
             key_type: ApsKeyType::TrustCenterLinkKey,
@@ -6724,6 +6996,7 @@ mod tests {
         let mut aps = aps_node(DeviceType::EndDevice, LOCAL_SHORT);
         aps.aib_mut().aps_trust_center_address = TC_IEEE;
         assert_ok!(aps.security_mut().add_key(ApsLinkKeyEntry {
+            global_key_fallback: false,
             partner_address: TC_IEEE,
             key: UNIQUE_TCLK,
             key_type: ApsKeyType::TrustCenterLinkKey,
@@ -7385,15 +7658,8 @@ mod tests {
         let mut aps = aps_node(DeviceType::EndDevice, LOCAL_SHORT);
         aps.aib_mut().aps_trust_center_address = TC_IEEE;
         let link_key = [0x7A; 16];
-        assert_ok!(aps.security_mut().add_key(ApsLinkKeyEntry {
-            partner_address: TC_IEEE,
-            key: link_key,
-            key_type: ApsKeyType::TrustCenterLinkKey,
-            outgoing_frame_counter: 0,
-            outgoing_frame_counter_limit: 0x1000,
-            incoming_frame_counter: 0,
-            incoming_frame_counter_valid: false,
-        }));
+        let tc_entry = ApsLinkKeyEntry::new(0, false, link_key, ApsKeyType::TrustCenterLinkKey, 0, 0x1000, TC_IEEE);
+        assert_ok!(aps.security_mut().add_key(tc_entry));
 
         // The Trust Center encrypts a Confirm-Key command (status SUCCESS,
         // TC-link key type, addressed to us) with the shared link key.
@@ -7504,6 +7770,7 @@ mod tests {
         aps.aib_mut().aps_trust_center_address = TC_IEEE;
         let link_key = [0x6A; 16];
         assert_ok!(aps.security_mut().add_key(ApsLinkKeyEntry {
+            global_key_fallback: false,
             partner_address: TC_IEEE,
             key: link_key,
             key_type: ApsKeyType::TrustCenterLinkKey,
@@ -7621,6 +7888,7 @@ mod tests {
         let mut aps = aps_node(DeviceType::Router, LOCAL_SHORT);
         let app_key = [0xB2; 16];
         assert_ok!(aps.security_mut().add_key(ApsLinkKeyEntry {
+            global_key_fallback: false,
             partner_address: CHILD_IEEE,
             key: app_key,
             key_type: ApsKeyType::ApplicationLinkKey,
@@ -7687,6 +7955,7 @@ mod tests {
         let app_key = [0xB2; 16];
         for (key, key_type) in [(tc_key, ApsKeyType::TrustCenterLinkKey), (app_key, ApsKeyType::ApplicationLinkKey)] {
             assert_ok!(aps.security_mut().add_key(ApsLinkKeyEntry {
+                global_key_fallback: false,
                 partner_address: CHILD_IEEE,
                 key,
                 key_type,
@@ -7747,6 +8016,7 @@ mod tests {
         aps.nwk_mut().update_neighbor_address(CHILD_SHORT, CHILD_IEEE);
         aps.security_mut()
             .add_key(ApsLinkKeyEntry {
+                global_key_fallback: false,
                 partner_address: CHILD_IEEE,
                 key: link_key,
                 key_type: ApsKeyType::ApplicationLinkKey,
@@ -8124,6 +8394,7 @@ mod tests {
         aps.nwk_mut().update_neighbor_address(CHILD_SHORT, CHILD_IEEE);
         let tclk = [0xD4; 16];
         assert_ok!(aps.security_mut().add_key(ApsLinkKeyEntry {
+            global_key_fallback: false,
             partner_address: CHILD_IEEE,
             key: tclk,
             key_type: ApsKeyType::TrustCenterLinkKey,
@@ -8463,6 +8734,7 @@ mod tests {
 
         let tc_key = [0xD4; 16];
         assert_ok!(aps.security_mut().add_key(ApsLinkKeyEntry {
+            global_key_fallback: false,
             partner_address: CHILD_IEEE,
             key: tc_key,
             key_type: ApsKeyType::TrustCenterLinkKey,
