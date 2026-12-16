@@ -396,6 +396,20 @@ pub trait MacDriver: PlatformServices {
         Err(MacError::Unsupported)
     }
 
+    /// Set `macTransactionPersistenceTime` (unit periods of
+    /// aBaseSuperframeDuration, 15.36 ms), how long the MAC holds the
+    /// indirect transactions it queues itself (an Association Response for
+    /// the child's poll); the same as MLME-SET of
+    /// [`pib::Attribute::MacTransactionPersistenceTime`], without awaiting.
+    /// A reset with the default PIB restores 0x01F4.
+    ///
+    /// # Errors
+    ///
+    /// [`MacError::Unsupported`] for a backend that keeps no such
+    /// transactions or cannot set it synchronously.
+    #[inline]
+    fn set_transaction_persistence_time(&mut self, _units: u16) -> Result<(), MacError> { Err(MacError::Unsupported) }
+
     /// Whether [`Self::transmit_raw_at`] works and received payloads carry
     /// [`primitives::MacFrame::rx_end_us`] (`timed-tx`).
     #[cfg(feature = "timed-tx")]

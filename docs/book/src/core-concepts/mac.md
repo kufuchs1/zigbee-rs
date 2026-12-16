@@ -521,8 +521,10 @@ operations.  This is the standard IEEE 802.15.4 configuration mechanism.
 
 Further attributes: `MacAutoRequest` (0x42), `MacMaxFrameTotalWaitTime`
 (0x58), `MacResponseWaitTime` (0x5A), `MacDsn` (0x4C), `MacBsn` (0x49),
-`MacTransactionPersistenceTime` (0x55, parents) and `MacPromiscuousMode`
-(0x51).
+`MacTransactionPersistenceTime` (0x55, parents; also set without awaiting
+through `MacDriver::set_transaction_persistence_time`, which the NWK layer
+calls when the application sets the indirect transmission timeout) and
+`MacPromiscuousMode` (0x51).
 
 #### PHY Attributes (accessed via MAC GET/SET)
 

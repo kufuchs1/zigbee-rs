@@ -84,7 +84,7 @@ pub mod security;
 
 use core::mem::offset_of;
 use neighbor::Relationship;
-use zigbee_mac::{AddressMode, CapabilityInfo, MacDriver, MacError, McpsDataRequest, TxOptions};
+use zigbee_mac::{AddressMode, CapabilityInfo, MacDriver, MacError, McpsDataRequest, TxOptions, pib};
 use zigbee_types::{IeeeAddress, MacAddress, ShortAddress, init_field};
 
 /// Seconds a provisionally admitted (unauthenticated) child has to prove the
@@ -2370,15 +2370,26 @@ impl<M: MacDriver> NwkLayer<M> {
     }
 
     /// Set [`Self::indirect_transmission_timeout_ms`] for the frames queued
-    /// from now on.
+    /// from now on, and the MAC's `macTransactionPersistenceTime` (the hold
+    /// of the indirect transactions the MAC queues itself, an Association
+    /// Response) to the fewest unit periods that last as long: as in
+    /// `EmberZNet`, the timeout covers every indirect message. A reset of
+    /// the MAC's PIB ([`Self::nlme_reset`] without a warm start) keeps it.
     ///
     /// # Errors
     ///
     /// [`NwkStatus::InvalidParameter`] for 0 or more than
-    /// [`indirect::MAX_HOLD_MS`] (30 s, `EmberZNet`'s bound); nothing
-    /// changes.
+    /// [`indirect::MAX_HOLD_MS`] (30 s, `EmberZNet`'s bound), or when the
+    /// MAC refuses the persistence time (a MAC without indirect
+    /// transactions); nothing changes.
     #[inline]
-    pub const fn set_indirect_transmission_timeout_ms(&mut self, timeout_ms: u16) -> Result<(), NwkStatus> {
+    pub fn set_indirect_transmission_timeout_ms(&mut self, timeout_ms: u16) -> Result<(), NwkStatus> {
+        if !indirect::is_hold_ms(timeout_ms) {
+            return Err(NwkStatus::InvalidParameter);
+        }
+        self.mac
+            .set_transaction_persistence_time(pib::transaction_persistence_units(timeout_ms))
+            .map_err(|error| nwk_commands::mac_refused(error, NwkStatus::InvalidParameter))?;
         if self.indirect.set_hold_ms(timeout_ms) { Ok(()) } else { Err(NwkStatus::InvalidParameter) }
     }
 

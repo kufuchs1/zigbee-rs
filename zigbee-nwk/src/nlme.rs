@@ -15,6 +15,7 @@ use crate::{
     NwkLayer,
     NwkStatus,
     frames::{ED_TIMEOUT_ENUM_DEFAULT, LeaveCommand, NwkCommandId, NwkFrameControl, NwkFrameType, NwkHeader},
+    indirect,
     neighbor::{self, Relationship, link_cost_from_lqi},
     nib::Nib,
     nwk_commands::mac_refused,
@@ -1212,11 +1213,13 @@ impl<M: MacDriver> NwkLayer<M> {
         Ok(())
     }
 
-    /// Reset the NWK layer to initial state.
+    /// Reset the NWK layer to initial state. The indirect transmission
+    /// timeout stays (the MAC's persistence time with it).
     ///
     /// # Errors
     ///
-    /// `InvalidRequest` when the MAC reset fails.
+    /// `InvalidRequest` when the MAC reset fails, or the MAC refuses the
+    /// persistence time again after it.
     #[inline]
     pub fn nlme_reset(&mut self, warm_start: bool) -> Result<(), NwkStatus> {
         if !warm_start {
@@ -1236,6 +1239,14 @@ impl<M: MacDriver> NwkLayer<M> {
         }
 
         self.mac.mlme_reset(!warm_start).map_err(|error| mac_refused(error, NwkStatus::InvalidRequest))?;
+        // The default PIB holds the MAC's transactions for 7.68 s, the
+        // indirect queue's default; a timeout set since stays the MAC's too.
+        let hold_ms = self.indirect.hold_ms();
+        if !warm_start && hold_ms != indirect::DEFAULT_HOLD_MS {
+            self.mac
+                .set_transaction_persistence_time(pib::transaction_persistence_units(hold_ms))
+                .map_err(|error| mac_refused(error, NwkStatus::InvalidRequest))?;
+        }
 
         Ok(())
     }
@@ -2589,5 +2600,34 @@ mod tests {
             request.payload.as_slice().get(consumed..),
             Some(&[u8::from(NwkCommandId::RejoinRequest), 0x88][..])
         );
+    }
+
+    /// The indirect transmission timeout holds the MAC's own transactions
+    /// as long (whole unit periods, rounded up), through a reset of the
+    /// MAC's PIB; a refused timeout changes neither.
+    #[test]
+    fn the_indirect_transmission_timeout_is_the_macs_persistence_time_too() {
+        let mut nwk = NwkLayer::new(mock::Mac::new([1, 2, 3, 4, 5, 6, 7, 8]), DeviceType::Coordinator);
+        assert_eq!(nwk.indirect_transmission_timeout_ms(), indirect::DEFAULT_HOLD_MS);
+        assert_eq!(nwk.mac().transaction_persistence_time(), pib::DEFAULT_TRANSACTION_PERSISTENCE_TIME);
+
+        assert_ok!(nwk.set_indirect_transmission_timeout_ms(3_000));
+        assert_eq!(nwk.indirect_transmission_timeout_ms(), 3_000);
+        assert_eq!(nwk.mac().transaction_persistence_time(), 196);
+
+        for refused in [0, indirect::MAX_HOLD_MS + 1] {
+            assert_eq!(nwk.set_indirect_transmission_timeout_ms(refused), Err(NwkStatus::InvalidParameter));
+        }
+        assert_eq!(nwk.indirect_transmission_timeout_ms(), 3_000);
+        assert_eq!(nwk.mac().transaction_persistence_time(), 196);
+
+        assert_ok!(nwk.nlme_reset(false));
+        assert_eq!(nwk.indirect_transmission_timeout_ms(), 3_000);
+        assert_eq!(nwk.mac().transaction_persistence_time(), 196);
+
+        assert_ok!(nwk.set_indirect_transmission_timeout_ms(indirect::DEFAULT_HOLD_MS));
+        assert_eq!(nwk.mac().transaction_persistence_time(), pib::DEFAULT_TRANSACTION_PERSISTENCE_TIME);
+        assert_ok!(nwk.set_indirect_transmission_timeout_ms(indirect::MAX_HOLD_MS));
+        assert_eq!(nwk.mac().transaction_persistence_time(), 1_954);
     }
 }

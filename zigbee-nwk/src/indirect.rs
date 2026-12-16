@@ -296,7 +296,7 @@ impl Queue {
     #[inline]
     #[must_use = "a lifetime out of range is refused"]
     pub const fn set_hold_ms(&mut self, hold_ms: u16) -> bool {
-        if hold_ms == 0 || hold_ms > MAX_HOLD_MS {
+        if !is_hold_ms(hold_ms) {
             return false;
         }
         self.hold_ms = hold_ms;
@@ -308,6 +308,11 @@ impl Default for Queue {
     #[inline]
     fn default() -> Self { Self::new() }
 }
+
+/// Whether [`Queue::set_hold_ms`] takes `hold_ms` (1 to [`MAX_HOLD_MS`]).
+#[inline]
+#[must_use = "the range is only checked"]
+pub const fn is_hold_ms(hold_ms: u16) -> bool { hold_ms != 0 && hold_ms <= MAX_HOLD_MS }
 
 #[cfg(test)]
 #[cfg(feature = "router")]

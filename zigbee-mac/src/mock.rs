@@ -151,6 +151,8 @@ pub struct Mac {
     /// Frames sent with [`MacDriver::transmit_raw_at`] (`timed-tx`).
     #[cfg(feature = "timed-tx")]
     timed_tx_history:            Vec<TimedTxRecord, 8> = Vec::new(),
+    /// `macTransactionPersistenceTime`.
+    transaction_persistence:     u16 = pib::DEFAULT_TRANSACTION_PERSISTENCE_TIME,
     /// MCPS-DATA requests still to fail.
     tx_failures:                 u32 = 0,
     /// Transmitted frames.
@@ -424,6 +426,9 @@ impl Mac {
                     self.beacon_payload = payload;
                 }
             },
+            pib::Attribute::MacTransactionPersistenceTime => {
+                self.transaction_persistence = value.as_u16().ok_or(MacError::InvalidParameter)?;
+            },
             pib::Attribute::MacCoordExtendedAddress
             | pib::Attribute::MacBeaconOrder
             | pib::Attribute::MacSuperframeOrder
@@ -436,7 +441,6 @@ impl Mac {
             | pib::Attribute::MacResponseWaitTime
             | pib::Attribute::MacDsn
             | pib::Attribute::MacBsn
-            | pib::Attribute::MacTransactionPersistenceTime
             | pib::Attribute::PhyChannelsSupported
             | pib::Attribute::PhyCcaMode
             | pib::Attribute::PhyCurrentPage => {},
@@ -504,6 +508,13 @@ impl Mac {
     #[inline]
     #[must_use = "the history is only read"]
     pub fn timed_tx_history(&self) -> &[TimedTxRecord] { &self.timed_tx_history }
+
+    /// `macTransactionPersistenceTime` as last set (MLME-SET or
+    /// [`MacDriver::set_transaction_persistence_time`]; 0x01F4 after a reset
+    /// with the default PIB).
+    #[inline]
+    #[must_use = "the time is only read"]
+    pub const fn transaction_persistence_time(&self) -> u16 { self.transaction_persistence }
 
     /// MCPS-DATA: record the frame, or fail it while failures are pending.
     fn transmit(&mut self, req: &McpsDataRequest<'_>) -> Result<McpsDataConfirm, MacError> {
@@ -713,6 +724,7 @@ impl MacDriver for Mac {
             pib::Attribute::PhyChannelsSupported => pib::Value::U32(ChannelMask::ALL_2_4GHZ.bits()),
             pib::Attribute::MacPromiscuousMode => pib::Value::Bool(self.promiscuous),
             pib::Attribute::MacBeaconPayload => pib::Value::Payload(self.beacon_payload.clone()),
+            pib::Attribute::MacTransactionPersistenceTime => pib::Value::U16(self.transaction_persistence),
             // The attributes the mock does not keep read as 0.
             pib::Attribute::MacCoordExtendedAddress
             | pib::Attribute::MacBeaconOrder
@@ -725,7 +737,6 @@ impl MacDriver for Mac {
             | pib::Attribute::MacMaxFrameTotalWaitTime
             | pib::Attribute::MacResponseWaitTime
             | pib::Attribute::MacBsn
-            | pib::Attribute::MacTransactionPersistenceTime
             | pib::Attribute::PhyCcaMode
             | pib::Attribute::PhyCurrentPage => pib::Value::U8(0),
         }))
@@ -777,6 +788,7 @@ impl MacDriver for Mac {
             self.rx_on_when_idle = false;
             self.auto_request = true;
             self.dsn = 0;
+            self.transaction_persistence = pib::DEFAULT_TRANSACTION_PERSISTENCE_TIME;
         }
         for record in mem::take(&mut self.tx_history) {
             push_or_drop(&mut self.tx_history_before_reset, record);
@@ -837,6 +849,12 @@ impl MacDriver for Mac {
     #[inline]
     fn set_indirect_data_pending(&mut self, child: MacAddress, pending: bool) -> Result<(), MacError> {
         self.indirect_pending_history.push((child, pending)).or(Err(MacError::TransactionOverflow))
+    }
+
+    #[inline]
+    fn set_transaction_persistence_time(&mut self, units: u16) -> Result<(), MacError> {
+        self.transaction_persistence = units;
+        Ok(())
     }
 
     #[cfg(feature = "timed-tx")]

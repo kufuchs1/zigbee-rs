@@ -527,6 +527,17 @@ pub const fn transaction_persistence_ms(units: u16) -> u32 {
     periods.strict_mul(BASE_SUPERFRAME_DURATION_US).div_euclid(1_000)
 }
 
+/// The fewest `macTransactionPersistenceTime` unit periods that last at
+/// least `ms` milliseconds (7 680 ms: 0x01F4).
+#[inline]
+#[must_use = "the time is only computed"]
+pub const fn transaction_persistence_units(ms: u16) -> u16 {
+    let micros: u32 = ms.widen();
+    // At most 65 535 000 µs / 15 360 µs, rounded up: 4 267 periods, which a
+    // u16 holds.
+    micros.strict_mul(1_000).div_ceil(BASE_SUPERFRAME_DURATION_US).truncate()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -614,5 +625,17 @@ mod tests {
         assert_eq!(scan_duration_symbols(3), 8_640);
         assert_eq!(scan_duration_us(3), 138_240);
         assert_eq!(transaction_persistence_ms(DEFAULT_TRANSACTION_PERSISTENCE_TIME), 7_680);
+    }
+
+    /// Milliseconds round up to whole unit periods, so a transaction lasts
+    /// at least the time asked for.
+    #[test]
+    fn transaction_persistence_rounds_up_to_whole_periods() {
+        assert_eq!(transaction_persistence_units(7_680), DEFAULT_TRANSACTION_PERSISTENCE_TIME);
+        assert_eq!(transaction_persistence_units(1), 1);
+        assert_eq!(transaction_persistence_units(3_000), 196);
+        assert!(transaction_persistence_ms(196) >= 3_000);
+        assert_eq!(transaction_persistence_units(30_000), 1_954);
+        assert_eq!(transaction_persistence_units(u16::MAX), 4_267);
     }
 }

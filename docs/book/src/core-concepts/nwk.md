@@ -598,7 +598,11 @@ the same 16-bit PAN identifier. Both are resolved by NWK commands, in
   what an end device always does. A parent reassigns a conflicting end-device
   child with an unsolicited Rejoin Response.
 * A PAN ID conflict is reported to `nwkManagerAddr` with a Network Report
-  (0x09) listing the PAN identifiers seen nearby. The network manager picks a
+  (0x09) listing the PAN identifiers seen nearby. The network manager counts
+  the reports (its own detections included) within one minute of the first one
+  counted and acts once they reach `pan_id_conflict_report_threshold` (1 to 63,
+  1 by default: the first report; `NwkLayer::set_pan_id_conflict_report_threshold`,
+  an NCP host's `PAN_ID_CONFLICT_REPORT_THRESHOLD`). It then picks a
   replacement that appears in neither that list nor its own neighborhood,
   increments `nwkUpdateId`, and broadcasts a Network Update (0x0A). Every
   router applies the new PAN identifier only after

@@ -1873,6 +1873,35 @@ fn parent_expires_association_transactions_without_listening() {
 }
 
 #[test]
+fn parent_holds_association_transactions_for_the_persistence_time_set() {
+    let mut core = assert_some!(parent_core());
+    // 3 s, as a host's INDIRECT_TRANSMISSION_TIMEOUT: 196 unit periods.
+    let units = pib::transaction_persistence_units(3_000);
+    assert_ok!(MacDriver::set_transaction_persistence_time(&mut core, units));
+    assert_eq!(core.pib().transaction_persistence_time(), units);
+    assert_ok!(core.associate_response(child_response()));
+    let lifetime_us = u32::from(units) * 960 * 16;
+
+    core.phy_mut().now_us = 123 + lifetime_us - 1;
+    assert_eq!(block_on(core.command_event(0)), Err(MacError::NoData));
+    core.phy_mut().now_us = 123 + lifetime_us;
+    let event = assert_ok!(block_on(core.command_event(0)));
+    assert!(matches!(
+        event,
+        MacCommandEvent::AssociationResponseDelivery(MlmeAssociateResponseDelivery {
+            device_address: _,
+            result:         Err(MacError::TransactionExpired),
+            short_address:  _,
+            status:         _,
+        })
+    ));
+
+    // A reset with the default PIB restores 0x01F4.
+    assert_ok!(core.reset(true));
+    assert_eq!(core.pib().transaction_persistence_time(), pib::DEFAULT_TRANSACTION_PERSISTENCE_TIME);
+}
+
+#[test]
 fn parent_software_frame_pending_follows_indirect_data_queue() {
     let mut core = assert_some!(parent_core());
     let child = MacAddress::Short(PAN, CHILD_SHORT);

@@ -1739,6 +1739,11 @@ impl<P: RadioPhy + PlatformServices, R: MacRole, const RX: usize> MacDriver for 
         R::set_frame_pending(self, child, pending)
     }
 
+    #[inline]
+    fn set_transaction_persistence_time(&mut self, units: u16) -> Result<(), MacError> {
+        self.set_pib(pib::Attribute::MacTransactionPersistenceTime, pib::Value::U16(units))
+    }
+
     /// The soft MAC's PHYs start a frame only through CSMA-CA (`timed-tx`).
     #[cfg(feature = "timed-tx")]
     #[inline]
