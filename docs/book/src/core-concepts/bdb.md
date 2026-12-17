@@ -378,6 +378,18 @@ Formation supports two security models:
   with no central TC (`node_join_link_key_type` =
   `DistributedSecurityGlobalLinkKey`).
 
+The centralized Trust Center (`zigbee-runtime` `trust_center`) sends a
+joining device the network key and resends it every 5 s until the device
+uses it (its `Device_annce` or an APS-secured command). A new admission (a
+device it had no record of, or only the key provisioned for it before it
+ever joined) gets three transports (0, 5 and 10 s); one that has not used
+the key by 15 s (a wrong install-code key, a device that went away) is
+removed: a Remove-Device to its router parent, or the removal of a child of
+the coordinator, as when a required link-key exchange times out. A device
+the Trust Center already knew (a member's Trust Center rejoin, a restored
+or legacy device) is never removed for it. The count lives in RAM: a
+delivery a reboot interrupted is resent without a bound.
+
 ## BDB Attributes
 
 The `attributes::Set` struct controls all BDB behavior.  You configure these

@@ -166,6 +166,12 @@ const APS_COUNTER_RESERVATION: u32 = 0x400;
 const MICROS_PER_SECOND: u64 = 1_000_000;
 /// First retry delay of an unacknowledged initial network key transport.
 const INITIAL_NETWORK_KEY_RETRY_US: u32 = 5_000_000;
+/// Network-key transports a new admission gets before the Trust Center
+/// removes it ([`KeyAttempt`]): the device has not proved the key
+/// (`Device_annce`, an APS-secured command) [`INITIAL_NETWORK_KEY_RETRY_US`]
+/// after the last one (at 0, 5 and 10 s, removed at 15 s:
+/// `bdbTrustCenterNodeJoinTimeout`'s default).
+const MAX_INITIAL_NETWORK_KEY_DELIVERIES: u8 = 3;
 /// Wait between the network key distribution and the switch. Product
 /// policy, not an R22-mandated switch delay.
 const NETWORK_KEY_PROPAGATION_DELAY_US: u32 = 30_000_000;
@@ -351,8 +357,8 @@ pub struct TrustCenterRuntime<S> {
     #[cfg(feature = "host-passthrough")]
     host_events: HostEvents,
     /// Devices awaiting their first use of the network key, with the time
-    /// of the last transport.
-    initial_key_attempts: Vec<(IeeeAddress, u32), MAX_TRUST_CENTER_DEVICES>,
+    /// of the last transport and how many a new admission got.
+    initial_key_attempts: Vec<KeyAttempt, MAX_TRUST_CENTER_DEVICES>,
     /// The runtime is restored but its transactions have not resumed yet.
     initialization_pending: bool,
     /// Monotonic time of the previous poll.
@@ -576,6 +582,75 @@ impl HostEvents {
     }
 }
 
+/// The network-key transports of a device awaiting its first use of the
+/// key (RAM only; as small as an address and a timestamp: the table has a
+/// place per Trust Center device).
+///
+/// A new admission ([`Self::new_admission`]: a device the Trust Center had
+/// no record of, or only the provisioned key of a device that never joined)
+/// gets [`MAX_INITIAL_NETWORK_KEY_DELIVERIES`] transports; one that has not
+/// proved the key by then (a wrong install-code key, a device that went
+/// away) is removed ([`TrustCenterRuntime::resume_network_key`]) instead of
+/// being sent the key every [`INITIAL_NETWORK_KEY_RETRY_US`] for good. A
+/// device the Trust Center already knew (a member's Trust Center rejoin, a
+/// restored or legacy device) is never removed for it, nor is a delivery
+/// that a reboot interrupted: the count is not kept across a reboot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct KeyAttempt {
+    /// The device.
+    address: IeeeAddress,
+    /// The monotonic time of the last transport in µs, rounded down to
+    /// [`KeyAttempt::TIME_MASK`]; the low bits hold the transports so far
+    /// ([`KeyAttempt::COUNT_MASK`]) and whether the count bounds them
+    /// ([`KeyAttempt::BOUNDED`]).
+    packed:  u32,
+}
+
+impl KeyAttempt {
+    /// The flag of a new admission's bounded transports.
+    const BOUNDED: u32 = 0x8;
+    /// The bits of the transport count (saturating at 7).
+    const COUNT_MASK: u32 = 0x7;
+    /// The bits of the time (16 µs steps: far below the retry interval).
+    const TIME_MASK: u32 = !0xF;
+
+    /// Whether the count bounds the transports.
+    const fn bounded(self) -> bool { self.packed & Self::BOUNDED != 0 }
+
+    /// Transports so far.
+    const fn deliveries(self) -> u8 { (self.packed & Self::COUNT_MASK).to_le_bytes()[0] }
+
+    /// It again, the key due at `now_us` (a device that joins again while
+    /// its admission is unproven): the count and the bound stay.
+    const fn due(self, now_us: u32) -> Self {
+        Self {
+            address: self.address,
+            packed:  now_us.wrapping_sub(INITIAL_NETWORK_KEY_RETRY_US) & Self::TIME_MASK
+                | self.packed & (Self::BOUNDED | Self::COUNT_MASK),
+        }
+    }
+
+    /// A new admission of `address`, not sent the key yet.
+    const fn new_admission(address: IeeeAddress) -> Self { Self { address, packed: Self::BOUNDED } }
+
+    /// The transport at `now_us`: one more counted.
+    const fn record(&mut self, now_us: u32) {
+        let count = (self.packed & Self::COUNT_MASK).saturating_add(1).min(Self::COUNT_MASK);
+        self.packed = now_us & Self::TIME_MASK | self.packed & Self::BOUNDED | count;
+    }
+
+    /// The first transport to `address` (after a reboot, or of a device the
+    /// Trust Center already knew), at `now_us`: not bounded.
+    const fn sent(address: IeeeAddress, now_us: u32) -> Self { Self { address, packed: now_us & Self::TIME_MASK | 1 } }
+
+    /// Whether the last transport was less than
+    /// [`INITIAL_NETWORK_KEY_RETRY_US`] before `now_us` (never for one not
+    /// sent yet).
+    const fn waits(self, now_us: u32) -> bool {
+        self.deliveries() != 0 && now_us.wrapping_sub(self.packed & Self::TIME_MASK) < INITIAL_NETWORK_KEY_RETRY_US
+    }
+}
+
 #[cfg(feature = "host-passthrough")]
 impl<S> TrustCenterRuntime<S> {
     /// Oldest Trust Center decision for the host (`host-passthrough`).
@@ -644,6 +719,29 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
             return Err(Error::NetworkKeyActivationFailed);
         }
         Ok(true)
+    }
+
+    /// The bound of the network-key transports of admitting `address` at
+    /// `now_us` ([`KeyAttempt`]), asked before the admission is stored: a
+    /// new admission (the durable state has no record of it, or only the
+    /// key provisioned for it before it ever joined) starts one; a device
+    /// that joins again while its earlier admission is still unproven keeps
+    /// its count (the key is due at once). `None` for a device the Trust
+    /// Center already knew.
+    fn admission_bound(&self, address: IeeeAddress, now_us: u32) -> Option<KeyAttempt> {
+        if let Some(earlier) =
+            self.initial_key_attempts.iter().find(|attempt| attempt.address == address && attempt.bounded())
+        {
+            return Some(earlier.due(now_us));
+        }
+        live_ref(&self.state, self.live)
+            .and_then(|state| state.device(&address))
+            .is_none_or(|stored| {
+                stored.device.key_origin == trust_center::KeyOrigin::ApplicationProvisioned
+                    && stored.device.key_attributes == trust_center::KeyAttributes::Provisional
+                    && stored.device.short_address.get() >= 0xFFF8
+            })
+            .then_some(KeyAttempt::new_admission(address))
     }
 
     /// A parent whose key is a provisional guess of the restored root
@@ -731,6 +829,17 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         self.global_key_admissions
             .iter()
             .any(|&(admitted, at)| admitted == address && now.wrapping_sub(at) < GLOBAL_KEY_REQUEST_WINDOW_US)
+    }
+
+    /// Bound the network-key transports of the admission just stored
+    /// ([`Self::upsert_table_device`]) when [`Self::admission_bound`] gave
+    /// a bound.
+    fn bound_admission(&mut self, bound: Option<KeyAttempt>) -> Result<(), Error> {
+        let Some(attempt) = bound else {
+            return Ok(());
+        };
+        self.initial_key_attempts.retain(|kept| kept.address != attempt.address);
+        self.initial_key_attempts.push(attempt).map_err(|_full| Error::Store(trust_center_store::Error::Full))
     }
 
     /// Forget the in-flight delivery marker.
@@ -894,7 +1003,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         }
         if status == 0 {
             self.install_live_key(device, address)?;
-            self.initial_key_attempts.retain(|attempt| attempt.0 != address);
+            self.initial_key_attempts.retain(|attempt| attempt.address != address);
         }
         #[cfg(feature = "host-passthrough")]
         self.host_events.push(TrustCenterHostEvent::Authorized {
@@ -1069,7 +1178,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                 unique_link_key,
             });
         }
-        self.initial_key_attempts.retain(|attempt| attempt.0 != address);
+        self.initial_key_attempts.retain(|attempt| attempt.address != address);
         Ok(())
     }
 
@@ -1274,7 +1383,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         {
             self.cancel_delivery();
         }
-        self.initial_key_attempts.retain(|attempt| attempt.0 != address);
+        self.initial_key_attempts.retain(|attempt| attempt.address != address);
         self.global_key_admissions.retain(|admission| admission.0 != address);
         log::info!("[TC] {address:02X?} left; kept with its key");
         Ok(true)
@@ -1480,7 +1589,9 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                 parent_address: _,
                 require_link_key_update: _,
             } => {
+                let bound = self.admission_bound(device_address, device.mac().monotonic_micros());
                 self.upsert_table_device(device, device_address, true)?;
+                self.bound_admission(bound)?;
                 let result = self.resume_network_key(device, device_address).await;
                 self.defer_transport_error(result)?;
             },
@@ -1741,7 +1852,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                 unique_link_key,
             });
         }
-        self.initial_key_attempts.retain(|attempt| attempt.0 != address);
+        self.initial_key_attempts.retain(|attempt| attempt.address != address);
         Ok(())
     }
 
@@ -1964,7 +2075,9 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                 require_link_key_update: _,
             } => {
                 forget_earlier_nwk_floor(device, &indication);
+                let bound = self.admission_bound(device_address, device.mac().monotonic_micros());
                 self.upsert_table_device(device, device_address, true)?;
+                self.bound_admission(bound)?;
                 self.note_global_key_admission(device, device_address);
                 let result = self.resume_network_key(device, device_address).await;
                 self.defer_transport_error(result)?;
@@ -2807,6 +2920,35 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         }
     }
 
+    /// Remove the new admission of `address` (`stored`), which did not use
+    /// the network key [`MAX_INITIAL_NETWORK_KEY_DELIVERIES`] transports
+    /// gave it: a Remove-Device to its router parent, or the removal of a
+    /// child of this coordinator, as after a required link-key exchange that
+    /// timed out; the host hears that the Trust Center removed it.
+    async fn remove_unproven_admission<M>(
+        &mut self,
+        device: &mut ZigbeeDevice<M>,
+        address: IeeeAddress,
+        stored: &PersistentTrustCenterDevice,
+    ) -> Result<(), Error>
+    where
+        M: MacDriver,
+    {
+        log::warn!(
+            "[TC] {address:02X?} did not use the network key after {MAX_INITIAL_NETWORK_KEY_DELIVERIES} transports: \
+             removed"
+        );
+        self.initial_key_attempts.retain(|attempt| attempt.address != address);
+        self.stage_removal(device, address, stored.device.parent_address, stored.device.short_address)?;
+        #[cfg(feature = "host-passthrough")]
+        self.host_events.push(TrustCenterHostEvent::Removed {
+            device_address: address,
+            short_address:  stored.device.short_address,
+            parent_address: stored.device.parent_address,
+        });
+        self.resume_removal(device, address).await
+    }
+
     /// Refuse unless the runtime is initialized for the coordinator's
     /// current network.
     fn require_initialized_network<M>(&self, device: &ZigbeeDevice<M>) -> Result<(), Error>
@@ -3154,7 +3296,9 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     }
 
     /// Send the initial network key to `address` through its parent, paced
-    /// by [`INITIAL_NETWORK_KEY_RETRY_US`].
+    /// by [`INITIAL_NETWORK_KEY_RETRY_US`],
+    /// [`MAX_INITIAL_NETWORK_KEY_DELIVERIES`] times for a new admission
+    /// ([`KeyAttempt`]).
     async fn resume_network_key<M>(&mut self, device: &mut ZigbeeDevice<M>, address: IeeeAddress) -> Result<(), Error>
     where
         M: MacDriver,
@@ -3169,12 +3313,12 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         // Only a fresh authenticated announcement/security exchange closes
         // this intent; neither a cached neighbor nor a MAC poll proves receipt.
         let now = device.mac().monotonic_micros();
-        if self
-            .initial_key_attempts
-            .iter()
-            .any(|&(peer, sent)| peer == address && now.wrapping_sub(sent) < INITIAL_NETWORK_KEY_RETRY_US)
-        {
+        let previous = self.initial_key_attempts.iter().find(|attempt| attempt.address == address).copied();
+        if previous.is_some_and(|sent| sent.waits(now)) {
             return Ok(());
+        }
+        if previous.is_some_and(|sent| sent.bounded() && sent.deliveries() >= MAX_INITIAL_NETWORK_KEY_DELIVERIES) {
+            return self.remove_unproven_admission(device, address, &stored).await;
         }
         self.ensure_counter_available(device, address)?;
         let network_key = device.aps().nwk().security().active_key().cloned().ok_or(Error::MissingNetworkKey)?;
@@ -3187,11 +3331,11 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         // Paced before the attempt: a failed send (the child expired, no
         // route) is retried after the same interval as an unanswered one,
         // not on every step.
-        if let Some(attempt) = self.initial_key_attempts.iter_mut().find(|attempt| attempt.0 == address) {
-            attempt.1 = now;
+        if let Some(attempt) = self.initial_key_attempts.iter_mut().find(|attempt| attempt.address == address) {
+            attempt.record(now);
         } else {
             self.initial_key_attempts
-                .push((address, now))
+                .push(KeyAttempt::sent(address, now))
                 .map_err(|_full| Error::Store(trust_center_store::Error::Full))?;
         }
         device
@@ -3555,7 +3699,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
             self.cancel_delivery();
         }
         self.table.revoke(&address);
-        self.initial_key_attempts.retain(|attempt| attempt.0 != address);
+        self.initial_key_attempts.retain(|attempt| attempt.address != address);
         device.aps_mut().security_mut().remove_key(&address, ApsKeyType::TrustCenterLinkKey);
         // Its next membership (a new join, through any parent) starts its NWK
         // frame counter again.
@@ -4024,7 +4168,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
             return Err(error);
         }
         if network_key_pending {
-            self.initial_key_attempts.retain(|attempt| attempt.0 != address);
+            self.initial_key_attempts.retain(|attempt| attempt.address != address);
         }
         self.install_live_key(device, address)
     }
@@ -5160,6 +5304,147 @@ mod tests {
         run_seconds(&mut runtime, &mut rebooted, 20);
         assert!(rebooted.mac().tx_history().is_empty());
         assert_admitted_on_the_global_key(&mut runtime, &rebooted, CHILD_B, (CHILD_A, child));
+    }
+
+    /// `CHILD_B` reports itself through the router `CHILD_A` (`status`) at
+    /// `child` without announcing itself afterwards.
+    fn report_through_router<S>(
+        runtime: &mut TrustCenterRuntime<S>,
+        device: &mut ZigbeeDevice<mock::Mac>,
+        child: ShortAddress,
+        status: ApsUpdateDeviceStatus,
+    ) where
+        S: TrustCenterDeviceStore,
+    {
+        assert_ok!(block_on(runtime.handle_indication(
+            device,
+            apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                CHILD_B, child, CHILD_A, status
+            )),
+        )));
+    }
+
+    /// A new admission that never uses the network key (a wrong
+    /// install-code key, a device that went away) gets three transports (0,
+    /// 5 and 10 s), then the Trust Center removes it (Remove-Device to its
+    /// parent, the host told) instead of tunnelling the key every 5 s for
+    /// good, also without a required link-key exchange.
+    #[test]
+    fn an_unproven_new_admission_is_removed_after_three_key_transports() {
+        let (mut device, _) = coordinator_with_security_store();
+        lenient(&mut device);
+        let parent = assert_some!(add_child(&mut device, CHILD_A));
+        let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
+        assert_ok!(block_on(runtime.initialize(&mut device)));
+        join(&mut runtime, &mut device, CHILD_A, parent);
+        #[cfg(feature = "host-passthrough")]
+        while runtime.take_host_event().is_some() {}
+        device.mac_mut().clear_tx_history();
+        let child = ShortAddress::new(0x23D9);
+        report_through_router(&mut runtime, &mut device, child, ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin);
+        assert_eq!(device.mac().tx_history().len(), 1, "the first tunnelled key");
+        #[cfg(feature = "host-passthrough")]
+        while runtime.take_host_event().is_some() {}
+
+        run_seconds(&mut runtime, &mut device, 14);
+        assert_eq!(device.mac().tx_history().len(), 3, "retried at 5 and 10 s");
+        assert!(assert_some!(stored_device(runtime.store_mut(), CHILD_B)).network_key_pending);
+        #[cfg(feature = "host-passthrough")]
+        assert_eq!(runtime.take_host_event(), None, "not removed yet");
+
+        run_seconds(&mut runtime, &mut device, 1);
+        assert_eq!(device.mac().tx_history().len(), 4, "the Remove-Device to the parent");
+        #[cfg(feature = "host-passthrough")]
+        assert_eq!(
+            runtime.take_host_event(),
+            Some(TrustCenterHostEvent::Removed {
+                device_address: CHILD_B,
+                short_address:  child,
+                parent_address: CHILD_A,
+            })
+        );
+        run_seconds(&mut runtime, &mut device, 30);
+        assert_eq!(device.mac().tx_history().len(), 4, "no key is sent any more");
+        assert!(
+            stored_device(runtime.store_mut(), CHILD_B).is_none_or(|stored| !stored.network_key_pending),
+            "the delivery ended"
+        );
+    }
+
+    /// A new admission that joins again while it has not used the key
+    /// (it gave up waiting and retries) keeps its count: the re-join gets
+    /// the key at once while transports remain, and is removed once the
+    /// three are spent, rather than starting over.
+    #[test]
+    fn a_rejoin_of_an_unproven_admission_keeps_its_count() {
+        let (mut device, _) = coordinator_with_security_store();
+        lenient(&mut device);
+        let parent = assert_some!(add_child(&mut device, CHILD_A));
+        let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
+        assert_ok!(block_on(runtime.initialize(&mut device)));
+        join(&mut runtime, &mut device, CHILD_A, parent);
+        device.mac_mut().clear_tx_history();
+        let child = ShortAddress::new(0x23D9);
+        let unsecured = ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin;
+        report_through_router(&mut runtime, &mut device, child, unsecured);
+        run_seconds(&mut runtime, &mut device, 2);
+        report_through_router(&mut runtime, &mut device, child, unsecured);
+        assert_eq!(device.mac().tx_history().len(), 2, "the re-join gets the key at once");
+        run_seconds(&mut runtime, &mut device, 6);
+        assert_eq!(device.mac().tx_history().len(), 3, "the third transport, 5 s after the second");
+        #[cfg(feature = "host-passthrough")]
+        while runtime.take_host_event().is_some() {}
+        report_through_router(&mut runtime, &mut device, child, unsecured);
+        assert_eq!(device.mac().tx_history().len(), 4, "spent: the Remove-Device, not a fourth key");
+        #[cfg(feature = "host-passthrough")]
+        {
+            let removed = TrustCenterHostEvent::Removed {
+                device_address: CHILD_B,
+                short_address:  child,
+                parent_address: CHILD_A,
+            };
+            let mut told = false;
+            while let Some(event) = runtime.take_host_event() {
+                told |= event == removed;
+            }
+            assert!(told, "the host is told");
+        };
+        run_seconds(&mut runtime, &mut device, 20);
+        assert_eq!(device.mac().tx_history().len(), 4);
+    }
+
+    /// A device the Trust Center already knew is never removed for an
+    /// unproven network key: a member's Trust Center rejoin keeps being sent
+    /// the key (5 s apart) and stays admitted.
+    #[test]
+    fn a_known_device_is_never_removed_for_an_unproven_network_key() {
+        let (mut device, _) = coordinator_with_security_store();
+        lenient(&mut device);
+        let parent = assert_some!(add_child(&mut device, CHILD_A));
+        let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
+        assert_ok!(block_on(runtime.initialize(&mut device)));
+        join(&mut runtime, &mut device, CHILD_A, parent);
+        let child = join_through_router(&mut runtime, &mut device);
+        #[cfg(feature = "host-passthrough")]
+        while runtime.take_host_event().is_some() {}
+
+        report_through_router(&mut runtime, &mut device, child, ApsUpdateDeviceStatus::StandardDeviceTrustCenterRejoin);
+        run_seconds(&mut runtime, &mut device, 40);
+        assert_eq!(device.mac().tx_history().len(), 9, "the key at 0, 5, ..., 40 s: no Remove-Device");
+        #[cfg(feature = "host-passthrough")]
+        while let Some(event) = runtime.take_host_event() {
+            assert!(
+                !matches!(event, TrustCenterHostEvent::Removed {
+                    device_address: _,
+                    short_address:  _,
+                    parent_address: _,
+                }),
+                "{event:?}"
+            );
+        }
+        let stored = assert_some!(stored_device(runtime.store_mut(), CHILD_B));
+        assert!(stored.network_key_pending && !stored.removal_pending);
+        assert!(runtime.table().device(&CHILD_B).is_some());
     }
 
     /// The field capture: the host's first unicast to a device that just
