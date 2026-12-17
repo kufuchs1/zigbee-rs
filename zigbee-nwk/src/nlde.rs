@@ -618,6 +618,9 @@ impl<M: MacDriver> NwkLayer<M> {
             ReplayAdmission::Fresh => {},
             ReplayAdmission::Replay => {
                 self.rx_security_stats.replay_rejections = self.rx_security_stats.replay_rejections.wrapping_add(1);
+                let floor = self.security.replay_floor(&sec_hdr.source_address, sec_hdr.key_seq_number);
+                let now_us = self.mac.monotonic_micros();
+                self.replay_drops.record(sec_hdr.source_address, floor, sec_hdr.frame_counter, now_us);
                 log::warn!("[NWK] Frame counter replay from 0x{:04X}", src.get());
                 return None;
             },
@@ -8425,10 +8428,45 @@ mod tests {
         assert!(router.security.has_frame_counter_for_key(&replay_source(1), KEY_SEQ));
 
         // The newcomer's floor is now authoritative: the same frame replays.
+        assert!(router.replay_drops().is_empty(), "a full table's refusal is no replay");
         assert!(block_on(router.process_incoming_nwk_frame(&on_air, 42)).is_none());
         let replayed_stats = router.rx_security_stats();
         assert_eq!(replayed_stats.replay_rejections, 1);
         assert_eq!(replayed_stats.replay_table_full, 1);
+        // The drop names its source, the floor that refused it and the
+        // refused counter, which equals the floor (the same frame).
+        let drop = assert_some!(router.replay_drops().get(0));
+        assert_eq!((drop.source, drop.count), (ORIGIN_IEEE, 1));
+        assert_eq!(drop.floor, Some(drop.received));
+        assert_eq!(drop.floor, router.security.replay_floor(&ORIGIN_IEEE, KEY_SEQ));
+        assert_eq!(router.security.replay_floor_count(&ORIGIN_IEEE), 1);
+    }
+
+    #[test]
+    #[cfg(feature = "router")]
+    fn a_cleared_floor_admits_the_source_s_replayed_frame_once_more() {
+        let on_air = assert_some!(secured_frame_on_air(OUR_ADDR, &[0x5A, 0xA5]));
+        let mut router = secured_node(DeviceType::Router, OUR_ADDR, DEST_IEEE);
+        assert!(block_on(router.process_incoming_nwk_frame(&on_air, 42)).is_some());
+        let floor = assert_some!(router.security.replay_floor(&ORIGIN_IEEE, KEY_SEQ));
+
+        // A device whose counter went back: dropped and recorded, twice.
+        assert!(block_on(router.process_incoming_nwk_frame(&on_air, 42)).is_none());
+        assert!(block_on(router.process_incoming_nwk_frame(&on_air, 42)).is_none());
+        assert_eq!(router.rx_security_stats().replay_rejections, 2);
+        let drop = *assert_some!(router.replay_drops().get(0));
+        assert_eq!((drop.source, drop.count, drop.floor, drop.received), (ORIGIN_IEEE, 2, Some(floor), floor));
+        assert_eq!(router.replay_drops().len(), 1);
+
+        // The owner clears its floor: the next frame is admitted and sets
+        // the floor again, so the frame after it replays once more.
+        router.security.clear_frame_counters_for_source(&ORIGIN_IEEE);
+        assert_eq!(router.security.replay_floor(&ORIGIN_IEEE, KEY_SEQ), None);
+        assert_eq!(router.security.replay_floor_count(&ORIGIN_IEEE), 0);
+        assert!(block_on(router.process_incoming_nwk_frame(&on_air, 42)).is_some());
+        assert_eq!(router.security.replay_floor(&ORIGIN_IEEE, KEY_SEQ), Some(floor));
+        assert!(block_on(router.process_incoming_nwk_frame(&on_air, 42)).is_none());
+        assert_eq!(router.replay_drops().get(0).map(|entry| entry.count), Some(3));
     }
 
     #[test]

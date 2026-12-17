@@ -67,6 +67,24 @@ struct Estimate {
     seeded:       bool,
 }
 
+/// What a parent learned of one child's polling, for a host's diagnostics
+/// ([`PollEstimates::estimate`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PollEstimate {
+    /// The poll interval the hold follows, ms: the largest interval heard in
+    /// the window, 0 after a single poll, or the seed ([`MAX_HOLD_SECS`]) of
+    /// a restored child not heard to long-poll yet (`learned` false).
+    pub interval_ms:  u32,
+    /// When the child last polled (or was seeded), µs of the NWK layer's
+    /// clock (wrapping).
+    pub last_poll_us: u32,
+    /// The interval was measured, not seeded.
+    pub learned:      bool,
+    /// The child has polled since it was tracked.
+    pub polled:       bool,
+}
+
 /// Per-child poll-interval estimates.
 pub struct PollEstimates {
     /// One estimate per tracked child.
@@ -74,6 +92,18 @@ pub struct PollEstimates {
 }
 
 impl PollEstimates {
+    /// What is known of `child`'s polling, `None` for a child not tracked.
+    #[inline]
+    #[must_use = "the estimate is only read"]
+    pub fn estimate(&self, child: ShortAddress) -> Option<PollEstimate> {
+        self.entries.iter().find(|entry| entry.child == child).map(|entry| PollEstimate {
+            interval_ms:  entry.interval_ms,
+            last_poll_us: entry.last_poll_us,
+            learned:      !entry.seeded,
+            polled:       entry.polled,
+        })
+    }
+
     /// Forget a child (left or aged out).
     #[inline]
     pub fn forget(&mut self, child: ShortAddress) { self.entries.retain(|entry| entry.child != child); }
@@ -194,6 +224,33 @@ mod tests {
     fn an_unknown_child_gets_the_default_hold() {
         let estimates = PollEstimates::new();
         assert_eq!(hold(&estimates, CHILD, 60 << 14), BASE);
+        assert_eq!(estimates.estimate(CHILD), None);
+    }
+
+    #[test]
+    fn the_estimate_shows_the_learned_interval_or_the_seed() {
+        let mut estimates = PollEstimates::new();
+        estimates.seed(CHILD, 5_000_000);
+        assert_eq!(
+            estimates.estimate(CHILD),
+            Some(PollEstimate {
+                interval_ms:  SEED_INTERVAL_MS,
+                last_poll_us: 5_000_000,
+                learned:      false,
+                polled:       false,
+            })
+        );
+        estimates.note_poll(CHILD, 6_000_000);
+        estimates.note_poll(CHILD, 36_000_000);
+        assert_eq!(
+            estimates.estimate(CHILD),
+            Some(PollEstimate {
+                interval_ms:  30_000,
+                last_poll_us: 36_000_000,
+                learned:      true,
+                polled:       true,
+            })
+        );
     }
 
     #[test]

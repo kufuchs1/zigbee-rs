@@ -816,6 +816,23 @@ impl Context {
         self.key_by_seq(replay.key_sequence).is_some_and(|entry| key_fingerprint(&entry.key) == replay.key_fingerprint)
     }
 
+    /// The incoming replay floor of `source` under the network key
+    /// `key_sequence`: the highest frame counter verified from it, `None`
+    /// before its first verified frame.
+    #[inline]
+    #[must_use = "the floor is only read"]
+    pub fn replay_floor(&self, source: &IeeeAddress, key_sequence: u8) -> Option<u32> {
+        self.frame_counter_table.iter().find(|entry| entry.is(*source, key_sequence)).map(|entry| entry.counter)
+    }
+
+    /// The incoming replay floors kept for `source`, one per network key
+    /// sequence it was heard under.
+    #[inline]
+    #[must_use = "the count is only read"]
+    pub fn replay_floor_count(&self, source: &IeeeAddress) -> usize {
+        self.frame_counter_table.iter().filter(|entry| entry.source == *source).count()
+    }
+
     /// Current stale-floor eviction threshold in seconds.
     #[cfg(feature = "router")]
     #[inline]
