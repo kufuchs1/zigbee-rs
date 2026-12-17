@@ -1897,3 +1897,108 @@ mod key_table_capacity_tests {
         }
     }
 }
+
+/// Frames another Zigbee stack secured (a Nordic nRF Connect SDK Trust
+/// Center and the devices it admitted, as captured in zigbee-rs/zigbee-rs
+/// `zigbee-core` security tests, MIT OR Apache-2.0): this stack's CCM*,
+/// nonce and key derivations must open them, and seal their plaintext into
+/// the same bytes. Values only.
+#[cfg(test)]
+mod foreign_stack_vectors {
+    use super::*;
+
+    /// "`ZigBeeAlliance09`".
+    const ZBA09: AesKey =
+        [0x5A, 0x69, 0x67, 0x42, 0x65, 0x65, 0x41, 0x6C, 0x6C, 0x69, 0x61, 0x6E, 0x63, 0x65, 0x30, 0x39];
+
+    /// The network key of the captured network.
+    const NETWORK_KEY: AesKey = [0xAB, 0xCD, 0xEF, 0x01, 0x23, 0x45, 0x67, 0x89, 0, 0, 0, 0, 0, 0, 0, 0];
+
+    /// A Request-Key for a Trust Center link key from the joiner
+    /// `A4:C1:38:9C:38:30:01:E5`, APS-secured with the global key (data key,
+    /// frame counter 4).
+    const REQUEST_KEY: [u8; 21] = [
+        0x21, 0x66, // APS header: command, secured
+        0x20, 0x04, 0x00, 0x00, 0x00, 0xE5, 0x01, 0x30, 0x38, 0x9C, 0x38, 0xC1, 0xA4, // auxiliary header
+        0x1A, 0x31, // ciphertext
+        0xA4, 0xD7, 0xF4, 0xD7, // MIC
+    ];
+
+    /// The Trust Center's Transport-Key of the network key to that joiner,
+    /// under the key-transport key of the global key (frame counter 0).
+    const TRANSPORT_NETWORK_KEY: [u8; 54] = [
+        0x21, 0x95, // APS header
+        0x30, 0x00, 0x00, 0x00, 0x00, 0xE1, 0x52, 0x38, 0x7D, 0xC1, 0x36, 0xCE, 0xF4, // auxiliary header
+        0xCC, 0x56, 0x50, 0x5E, 0x07, 0x2D, 0xC5, 0xC1, 0xE8, 0x40, 0xF2, 0xD5, 0xCE, 0x0C, 0xA9, 0x2D, 0x64, 0x23,
+        0xCC, 0x0C, 0x56, 0xCC, 0xC4, 0xCC, 0x0F, 0x18, 0xA2, 0xE4, 0x82, 0x88, 0x58, 0x4A, 0x90, 0x3E, 0x00, 0x47,
+        0x60, 0xF2, 0x5D, // MIC
+    ];
+
+    /// Its Transport-Key of a Trust Center link key, under the key-load key
+    /// of the global key (frame counter 1).
+    const TRANSPORT_LINK_KEY: [u8; 53] = [
+        0x21, 0x97, // APS header
+        0x38, 0x01, 0x00, 0x00, 0x00, 0xE1, 0x52, 0x38, 0x7D, 0xC1, 0x36, 0xCE, 0xF4, // auxiliary header
+        0xE0, 0x4B, 0x37, 0xDB, 0x35, 0xC7, 0x13, 0x41, 0x71, 0xF0, 0xDF, 0xDB, 0x22, 0xA5, 0xA1, 0x65, 0xBF, 0xFE,
+        0x41, 0x5A, 0xB2, 0x5F, 0xD9, 0x85, 0x79, 0x92, 0x5A, 0xD4, 0xE6, 0x48, 0xFA, 0x06, 0xFB, 0x11, 0xB7, 0xC9,
+        0x04, 0x3E, // MIC
+    ];
+
+    /// The APS header of `frame` (two bytes: a command frame), its
+    /// auxiliary header (the authenticated data, with the security level the
+    /// frame was secured at) and the ciphertext with its MIC.
+    fn split(frame: &[u8]) -> Option<(heapless::Vec<u8, 32>, ApsSecurityHeader, &[u8])> {
+        let (header, len) = ApsSecurityHeader::parse(frame.get(2..)?)?;
+        let mut aad = heapless::Vec::from_slice(frame.get(..len.checked_add(2)?)?).ok()?;
+        let control = aad.get_mut(2)?;
+        *control = (*control & !0x07) | SEC_LEVEL_ENC_MIC_32;
+        Some((aad, header, frame.get(len.checked_add(2)?..)?))
+    }
+
+    /// `frame` opened with `key` and sealed again: the plaintext, when the
+    /// sealed bytes are `frame`'s.
+    fn reseal(frame: &[u8], key: &AesKey) -> Option<heapless::Vec<u8, 128>> {
+        let (aad, header, ciphertext) = split(frame)?;
+        let context = Context::new();
+        let plaintext = context.decrypt(&aad, ciphertext, key, &header)?;
+        let sealed = context.encrypt(&aad, &plaintext, key, &header)?;
+        (sealed.as_slice() == ciphertext).then_some(plaintext)
+    }
+
+    #[test]
+    fn a_foreign_request_key_opens_under_the_global_key() {
+        let plaintext = assert_some!(reseal(&REQUEST_KEY, &ZBA09));
+        // Request-Key (0x08) for a Trust Center link key (0x04).
+        assert_eq!(plaintext.as_slice(), [0x08, 0x04]);
+        let mut tampered = REQUEST_KEY;
+        if let Some(last) = tampered.last_mut() {
+            *last ^= 1;
+        }
+        assert_eq!(reseal(&tampered, &ZBA09), None, "a changed MIC fails");
+    }
+
+    #[test]
+    fn a_foreign_network_key_transport_opens_under_the_key_transport_key() {
+        assert_eq!(ApsSecurityHeader::key_identifier(0x30), KEY_ID_KEY_TRANSPORT);
+        assert_eq!(reseal(&TRANSPORT_NETWORK_KEY, &ZBA09), None, "not under the link key itself");
+        let plaintext = assert_some!(reseal(&TRANSPORT_NETWORK_KEY, &derive_key_transport_key(&ZBA09)));
+        // Transport-Key (0x05) of a network key (0x01), sequence 0, to the
+        // joiner, from the Trust Center.
+        let (head, rest) = plaintext.split_at(2);
+        assert_eq!(head, [0x05, 0x01]);
+        assert_eq!(rest.get(..16), Some(NETWORK_KEY.as_slice()));
+        assert_eq!(rest.get(16), Some(&0));
+        assert_eq!(rest.get(17..25), Some([0xE5, 0x01, 0x30, 0x38, 0x9C, 0x38, 0xC1, 0xA4].as_slice()));
+        assert_eq!(rest.get(25..33), Some([0xE1, 0x52, 0x38, 0x7D, 0xC1, 0x36, 0xCE, 0xF4].as_slice()));
+    }
+
+    #[test]
+    fn a_foreign_link_key_transport_opens_under_the_key_load_key() {
+        assert_eq!(ApsSecurityHeader::key_identifier(0x38), KEY_ID_KEY_LOAD);
+        assert_eq!(reseal(&TRANSPORT_LINK_KEY, &derive_key_transport_key(&ZBA09)), None);
+        let plaintext = assert_some!(reseal(&TRANSPORT_LINK_KEY, &derive_key_load_key(&ZBA09)));
+        // Transport-Key (0x05) of a Trust Center link key (0x04).
+        assert_eq!(plaintext.get(..2), Some([0x05, 0x04].as_slice()));
+        assert_eq!(plaintext.len(), 34, "command, key type, key, destination, source");
+    }
+}
