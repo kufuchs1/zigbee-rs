@@ -38,6 +38,7 @@ compile_error!("efr32s2-hal: `link-model` is the host link's model for host test
 #[cfg(all(feature = "usart0-host", not(feature = "rt"), target_os = "none"))]
 compile_error!("efr32s2-hal: `usart0-host` firmware needs the `rt` feature");
 
+#[cfg(feature = "efr32mg24")] pub mod buram;
 pub mod chip;
 pub mod clock;
 pub mod delay;

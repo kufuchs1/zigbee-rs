@@ -79,6 +79,7 @@ pub mod nlme;
 pub mod nwk_commands;
 #[cfg(feature = "adaptive-indirect")]
 pub mod poll_estimate;
+pub mod replay_drops;
 #[cfg(feature = "router")] pub mod retry;
 pub mod routing;
 pub mod security;
@@ -649,6 +650,8 @@ pub struct NwkLayer<M: MacDriver> {
     poll_estimates: poll_estimate::PollEstimates,
     /// Progress counters of the last rejoin attempt.
     rejoin_diagnostics: RejoinDiagnostics,
+    /// Sources whose secured frames were recently dropped as replays.
+    replay_drops: replay_drops::RecentDrops,
     /// Unicasts waiting for a retransmission to the next hop that did not
     /// acknowledge them ([`retry`]).
     #[cfg(feature = "router")]
@@ -1704,6 +1707,7 @@ impl<M: MacDriver> NwkLayer<M> {
             #[cfg(feature = "adaptive-indirect")]
             poll_estimates: poll_estimate::PollEstimates::new(),
             rejoin_diagnostics: RejoinDiagnostics::default(),
+            replay_drops: replay_drops::RecentDrops::new(),
             #[cfg(feature = "router")]
             retries: retry::RetryQueue::new(),
             routing: routing::Table::new(),
@@ -1904,6 +1908,16 @@ impl<M: MacDriver> NwkLayer<M> {
             return None;
         }
         Some(short)
+    }
+
+    /// What this parent learned of the sleepy child `child`'s polling
+    /// (`adaptive-indirect`), for a host's diagnostics: `None` for a child
+    /// it does not track.
+    #[cfg(feature = "adaptive-indirect")]
+    #[inline]
+    #[must_use = "the estimate is only read"]
+    pub fn poll_estimate(&self, child: ShortAddress) -> Option<poll_estimate::PollEstimate> {
+        self.poll_estimates.estimate(child)
     }
 
     /// Commit a parent-selected replacement address while preserving the
@@ -2134,6 +2148,12 @@ impl<M: MacDriver> NwkLayer<M> {
         self.neighbors.remove(address);
         true
     }
+
+    /// The sources whose secured frames were recently dropped as replays
+    /// (NWK frame counter not above their floor), most recent first.
+    #[inline]
+    #[must_use = "the records are only read"]
+    pub const fn replay_drops(&self) -> &replay_drops::RecentDrops { &self.replay_drops }
 
     /// Send one many-to-one Route Request of `concentrator_type` within
     /// `radius` hops in the next maintenance step (R22 §3.6.3.5.1), on
@@ -2883,6 +2903,7 @@ impl<M: MacDriver> NwkLayer<M> {
         #[cfg(feature = "adaptive-indirect")]
         init_field!(poll_estimates, poll_estimate::PollEstimates::new);
         write_field!(rejoin_diagnostics, RejoinDiagnostics::default());
+        write_field!(replay_drops, replay_drops::RecentDrops::new());
         #[cfg(feature = "router")]
         write_field!(retries, retry::RetryQueue::new());
         let routing = field_ptr(slot, offset_of!(Self, routing), |layer: &Self| &layer.routing);

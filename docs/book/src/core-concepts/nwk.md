@@ -1077,6 +1077,18 @@ frame arrives:
 This two-phase approach prevents attackers from advancing the counter with
 forged frames that fail MIC verification.
 
+A dropped replay is also recorded for a host's diagnostics
+(`NwkLayer::replay_drops`, `replay_drops::RecentDrops`): the sources whose
+frames were refused most recently (4, or 8 with `router` and `ncp-capacity`),
+each with the floor that refused it, the last refused counter, a count and
+the time. A device whose counter went back (a router that does not keep its
+NWK frame counter over a power loss) is otherwise not heard until its counter
+passes the floor again, and only the count `replay_rejections` shows it.
+`security::Context::replay_floor` reads one source's floor and
+`clear_frame_counters_for_source` forgets it, for an operator who clears that
+one device's floor on purpose (a one-time replay window for that source
+only). The records admit or refuse nothing.
+
 ## Summary
 
 The NWK layer handles the "mesh" in Zigbee mesh networking:

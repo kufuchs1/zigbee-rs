@@ -67,6 +67,9 @@ pub struct BusClock {
 }
 
 impl BusClock {
+    /// The backup RAM's retention registers (`_CMU_CLKEN0_BURAM_SHIFT`).
+    #[cfg(feature = "efr32mg24")]
+    pub const BURAM: Self = Self::clken0(28);
     #[cfg(feature = "efr32mg24")]
     pub const DCDC: Self = Self::clken0(31);
     #[cfg(feature = "efr32mg24")]
@@ -140,6 +143,10 @@ mod tests {
         assert_eq!(base::USART0, 0x4005_C000);
         assert_eq!(base::HFXO0, 0x4A00_4000);
         assert_eq!(base::SYSRTC0, 0x400A_8000);
+        // efr32mg24a410f1536im48.h BURAM_S_BASE; efr32mg24_cmu.h
+        // CMU_CLKEN0_BURAM (0x1UL << 28).
+        assert_eq!(base::BURAM, 0x4008_0000);
+        assert_eq!((BusClock::BURAM.register, BusClock::BURAM.mask()), (0, 1 << 28_u32));
         assert_eq!(route::USART0_ROUTEEN, 0x720);
         let clken0: u32 =
             [BusClock::GPIO, BusClock::HFXO0, BusClock::SYSCFG].iter().map(|clock| 1_u32 << clock.bit).sum();

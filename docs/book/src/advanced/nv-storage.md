@@ -304,6 +304,20 @@ binding behavior.
 `NvStorage` is the item API for non-security state. `LogStructuredNv<F>`
 implements it over two NOR sectors.
 
+## Settings journal
+
+`settings_journal::SettingsJournal` keeps a few small records (at most 40
+bytes each) in two NOR sectors of 64-byte slots, each with a magic, a layout
+version, a generation and a CRC-32, its commit marker written last. Besides
+its own record (kind 0, layout version 1) it keeps the newest record of up to
+three further kinds (`SettingsKind`, `load_kind`/`store_kind`), written with
+layout version 2 and the kind in byte 6. An image built before the kinds skips
+those slots as another layout and keeps its kind-0 record; at its next change
+of sector it copies only that one. This journal copies the newest record of
+every kind when it changes sector: it reads them first, then erases the other
+sector and writes them before the new record, so a power loss in between
+leaves each of them in one sector or the other.
+
 ## Parent child table
 
 Child persistence is intentionally separate from security state:
