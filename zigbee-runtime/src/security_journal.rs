@@ -86,9 +86,12 @@ use crate::{
     nv_crc::{crc32_checked, crc32_matches},
     security_store::{
         self,
+        DeniedDevice,
+        DenyKind,
         DepartedKey,
         ENCODED_SECURITY_STATE_LEN,
         LEGACY_ENCODED_SECURITY_STATE_LEN,
+        MAX_PERSISTENT_DENIED_DEVICES,
         MAX_PERSISTENT_DEPARTED_KEYS,
         MAX_PERSISTENT_REPLAY_COUNTERS,
         PersistentReplayCounter,
@@ -176,10 +179,11 @@ pub const SECURITY_JOURNAL_REPLAY_ENTRIES_PER_SLOT: usize =
     (SECURITY_JOURNAL_SLOT_SIZE - REPLAY_HEADER_LEN).div_euclid(REPLAY_ENTRY_LEN);
 /// Replay entries one record slot holds.
 const REPLAY_ENTRIES_PER_SLOT: usize = SECURITY_JOURNAL_REPLAY_ENTRIES_PER_SLOT;
-/// Replay slots of a snapshot of every supported replay domain and every
-/// departure marker.
+/// Replay slots of a snapshot of every supported replay domain, every
+/// departure marker and every deny-list entry.
 pub const SECURITY_JOURNAL_MAX_REPLAY_SNAPSHOT_SLOTS: usize =
-    (MAX_PERSISTENT_REPLAY_COUNTERS + MAX_PERSISTENT_DEPARTED_KEYS).div_ceil(SECURITY_JOURNAL_REPLAY_ENTRIES_PER_SLOT);
+    (MAX_PERSISTENT_REPLAY_COUNTERS + MAX_PERSISTENT_DEPARTED_KEYS + MAX_PERSISTENT_DENIED_DEVICES)
+        .div_ceil(SECURITY_JOURNAL_REPLAY_ENTRIES_PER_SLOT);
 /// Selector byte of a departure marker ([`DepartedKey`]) in the replay log.
 ///
 /// A marker is an entry of kind 0, the kind of the NWK replay floors that
@@ -195,6 +199,17 @@ pub const SECURITY_JOURNAL_MAX_REPLAY_SNAPSHOT_SLOTS: usize =
 /// marker here; the Trust Center drops every marker that does not name a
 /// device it keeps with exactly that key.
 const DEPARTED_KEY_SELECTOR: u8 = 0xDE;
+/// Selector byte of a deny-list entry ([`DeniedDevice`]) in the replay log.
+///
+/// Stored as a departure marker is (kind 0, see [`DEPARTED_KEY_SELECTOR`]):
+/// the device's EUI-64 in the source field, the entry's sequence in the
+/// counter field, its [`DenyKind::code`] in the key-fingerprint field and
+/// this selector in the key-sequence byte. An image that predates the deny
+/// list (the departure markers included) reads it as a legacy NWK floor:
+/// skipped, never restored, dropped at its next generation; every APS floor
+/// after it is still read. An entry with an unknown kind code is skipped
+/// here the same way.
+const DENIED_DEVICE_SELECTOR: u8 = 0xDB;
 /// Smallest logical sector that holds a full snapshot and its state record.
 pub const SECURITY_JOURNAL_MIN_SECTOR_SIZE: usize =
     (SECURITY_JOURNAL_MAX_REPLAY_SNAPSHOT_SLOTS + 1) * SECURITY_JOURNAL_SLOT_SIZE;
@@ -241,6 +256,9 @@ const _: () = assert!(
 pub struct SecurityStateJournal<S, const SECTOR_SIZE: usize = SECURITY_JOURNAL_SECTOR_SIZE> {
     /// The newest committed record, once scanned.
     cached:            Option<LocatedState>,
+    /// The deny-list entries of `replay_generation` (or of the snapshot being
+    /// staged), written after `cached_departed`.
+    cached_denied:     Vec<DeniedDevice, MAX_PERSISTENT_DENIED_DEVICES>,
     /// The departure markers of `replay_generation` (or of the snapshot being
     /// staged), written after `cached_replay`.
     cached_departed:   Vec<DepartedKey, MAX_PERSISTENT_DEPARTED_KEYS>,
@@ -319,6 +337,46 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         self.write_record(sector, state_slot, generation, state, tag)
     }
 
+    /// Append (or roll over with) one deny-list entry.
+    fn append_denied_device(&mut self, denied: DeniedDevice) -> Result<(), security_store::Error> {
+        let Some(located) = self.current()? else {
+            return Err(security_store::Error::NotFound);
+        };
+        if !located.state.commissioned {
+            return Err(security_store::Error::Corrupt);
+        }
+        self.ensure_replay_cache(&located)?;
+        let stored = self.cached_denied.iter().find(|stored| stored.address == denied.address).copied();
+        if stored == Some(denied) {
+            return Ok(());
+        }
+        if stored.is_none() && self.cached_denied.is_full() {
+            return Err(security_store::Error::Full);
+        }
+        // A changed entry of a listed device is appended as well: a reader
+        // keeps the entry of the newest sequence of each device.
+        if let Some((slot, index, initialize)) = self.find_replay_append_position(located.sector, located.generation)? {
+            let result = (|| {
+                if initialize {
+                    self.write_replay_header(located.sector, slot, located.generation)?;
+                }
+                self.write_replay_entry(located.sector, slot, index, Self::denied_entry(denied))
+            })();
+            if result.is_ok() {
+                let _: bool = Self::merge_denied(&mut self.cached_denied, denied);
+            } else {
+                self.cached_denied.clear();
+                self.cached_departed.clear();
+                self.cached_replay.clear();
+                self.replay_generation = None;
+            }
+            return result;
+        }
+        let generation = located.generation.checked_add(1).ok_or(security_store::Error::GenerationExhausted)?;
+        let _: bool = Self::merge_denied(&mut self.cached_denied, denied);
+        self.commit_generation(Some(located.sector), true, generation, &located.state)
+    }
+
     /// Append (or roll over with) one departure marker.
     fn append_departed_key(&mut self, departed: DepartedKey) -> Result<(), security_store::Error> {
         let Some(located) = self.current()? else {
@@ -348,6 +406,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
             if result.is_ok() {
                 let _: bool = Self::merge_departed(&mut self.cached_departed, departed);
             } else {
+                self.cached_denied.clear();
                 self.cached_departed.clear();
                 self.cached_replay.clear();
                 self.replay_generation = None;
@@ -540,6 +599,17 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         Some(replay)
     }
 
+    /// The replay-log entry of the deny-list entry `denied`
+    /// ([`DENIED_DEVICE_SELECTOR`]).
+    const fn denied_entry(denied: DeniedDevice) -> PersistentReplayCounter {
+        PersistentReplayCounter::Nwk(NwkReplayCounter::new(
+            denied.sequence,
+            u32::from(denied.kind.code()),
+            DENIED_DEVICE_SELECTOR,
+            denied.address,
+        ))
+    }
+
     /// The replay-log entry of the departure marker `departed`
     /// ([`DEPARTED_KEY_SELECTOR`]).
     const fn departed_entry(departed: DepartedKey) -> PersistentReplayCounter {
@@ -583,6 +653,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
             // generation claiming the partially rebuilt view.
             self.replay_generation = None;
             if let Err(error) = self.scan_replay_into_cache(located.sector, located.generation) {
+                self.cached_denied.clear();
                 self.cached_departed.clear();
                 self.cached_replay.clear();
                 return Err(error);
@@ -679,10 +750,25 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
     /// Forget every cached view so the next access rescans the flash.
     fn invalidate(&mut self) {
         self.cached = None;
+        self.cached_denied.clear();
         self.cached_departed.clear();
         self.cached_replay.clear();
         self.replay_generation = None;
         self.scanned = false;
+    }
+
+    /// Merge `update` into `denied`: a newer entry of the same device
+    /// replaces the older one. Without room the entry is not kept (it can
+    /// only be a legacy NWK floor that looks like one: this journal never
+    /// writes more than [`MAX_PERSISTENT_DENIED_DEVICES`]).
+    fn merge_denied(denied: &mut Vec<DeniedDevice, MAX_PERSISTENT_DENIED_DEVICES>, update: DeniedDevice) -> bool {
+        if let Some(stored) = denied.iter_mut().find(|stored| stored.address == update.address) {
+            if update.sequence >= stored.sequence {
+                *stored = update;
+            }
+            return true;
+        }
+        denied.push(update).is_ok()
     }
 
     /// Merge `update` into `departed`: a newer marker of the same device and
@@ -731,6 +817,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         }
         Self {
             cached: None,
+            cached_denied: Vec::new(),
             cached_departed: Vec::new(),
             cached_replay: Vec::new(),
             product_tag: None,
@@ -864,6 +951,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
     /// Rebuild `cached_replay` for `generation` directly in place (HW-04: no
     /// by-value replay vector is returned through the stack).
     fn scan_replay_into_cache(&mut self, sector: usize, generation: u32) -> Result<(), security_store::Error> {
+        self.cached_denied.clear();
         self.cached_departed.clear();
         self.cached_replay.clear();
         let mut record = [0_u8; SECURITY_JOURNAL_SLOT_SIZE];
@@ -884,11 +972,22 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
                 // so the next generation retires them in place. A departure
                 // marker shares their kind ([`DEPARTED_KEY_SELECTOR`]).
                 if let PersistentReplayCounter::Nwk(nwk) = update {
-                    if nwk.key_sequence == DEPARTED_KEY_SELECTOR {
-                        let _: bool = Self::merge_departed(
-                            &mut self.cached_departed,
-                            DepartedKey::new(nwk.source, nwk.key_fingerprint, nwk.counter),
-                        );
+                    match nwk.key_sequence {
+                        DEPARTED_KEY_SELECTOR => {
+                            let _: bool = Self::merge_departed(
+                                &mut self.cached_departed,
+                                DepartedKey::new(nwk.source, nwk.key_fingerprint, nwk.counter),
+                            );
+                        },
+                        DENIED_DEVICE_SELECTOR => {
+                            if let Some(kind) = u8::try_from(nwk.key_fingerprint).ok().and_then(DenyKind::from_code) {
+                                let _: bool = Self::merge_denied(
+                                    &mut self.cached_denied,
+                                    DeniedDevice::new(nwk.source, kind, nwk.counter),
+                                );
+                            }
+                        },
+                        _ => {},
                     }
                     continue;
                 }
@@ -984,10 +1083,15 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         state: &PersistentSecurityState,
         tag: u16,
     ) -> Result<usize, security_store::Error> {
-        let needed = Self::replay_snapshot_slots(self.cached_replay.len().saturating_add(self.cached_departed.len()))
-            .checked_add(1)
-            .filter(|needed| *needed <= Self::SLOTS_PER_SECTOR)
-            .ok_or(security_store::Error::Full)?;
+        let needed = Self::replay_snapshot_slots(
+            self.cached_replay
+                .len()
+                .saturating_add(self.cached_departed.len())
+                .saturating_add(self.cached_denied.len()),
+        )
+        .checked_add(1)
+        .filter(|needed| *needed <= Self::SLOTS_PER_SECTOR)
+        .ok_or(security_store::Error::Full)?;
         let (target, state_slot, erase) = match current_sector {
             Some(sector) => {
                 let run = if rollover { None } else { self.find_erased_run(sector, needed)? };
@@ -1116,10 +1220,12 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         generation: u32,
     ) -> Result<(), security_store::Error> {
         let replay_len = self.cached_replay.len();
-        for position in 0..replay_len.saturating_add(self.cached_departed.len()) {
-            let entry = match position.checked_sub(replay_len) {
-                None => self.cached_replay.get(position).copied(),
-                Some(departed) => self.cached_departed.get(departed).copied().map(Self::departed_entry),
+        let markers_len = replay_len.saturating_add(self.cached_departed.len());
+        for position in 0..markers_len.saturating_add(self.cached_denied.len()) {
+            let entry = match (position.checked_sub(replay_len), position.checked_sub(markers_len)) {
+                (None, _) => self.cached_replay.get(position).copied(),
+                (Some(departed), None) => self.cached_departed.get(departed).copied().map(Self::departed_entry),
+                (Some(_), Some(denied)) => self.cached_denied.get(denied).copied().map(Self::denied_entry),
             };
             let Some(update) = entry else {
                 break;
@@ -1139,6 +1245,11 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
 
 impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateStore for SecurityStateJournal<S, SECTOR_SIZE> {
     #[inline]
+    fn commit_denied_device(&mut self, denied: DeniedDevice) -> Result<(), security_store::Error> {
+        self.append_denied_device(denied)
+    }
+
+    #[inline]
     fn commit_departed_key(&mut self, departed: DepartedKey) -> Result<(), security_store::Error> {
         self.append_departed_key(departed)
     }
@@ -1156,6 +1267,26 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateStore for SecurityState
     #[inline]
     fn load(&mut self) -> Result<Option<PersistentSecurityState>, security_store::Error> {
         Ok(self.current()?.map(|located| located.state))
+    }
+
+    #[inline]
+    fn retain_denied_devices(&mut self, retain: &dyn Fn(DeniedDevice) -> bool) -> Result<usize, security_store::Error> {
+        let Some(located) = self.current()? else {
+            return Ok(0);
+        };
+        self.ensure_replay_cache(&located)?;
+        // Compacted in place, as `retain_replay_counters` does.
+        let previous_len = self.cached_denied.len();
+        self.cached_denied.retain(|denied| retain(*denied));
+        let removed = previous_len.saturating_sub(self.cached_denied.len());
+        if removed == 0 {
+            return Ok(0);
+        }
+        let Some(generation) = located.generation.checked_add(1) else {
+            self.invalidate();
+            return Err(security_store::Error::GenerationExhausted);
+        };
+        self.commit_generation(Some(located.sector), false, generation, &located.state).map(|()| removed)
     }
 
     #[inline]
@@ -1220,6 +1351,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateStore for SecurityState
         } else {
             // A new replay domain starts empty; the cleared cache no longer
             // describes any durable generation until the commit succeeds.
+            self.cached_denied.clear();
             self.cached_departed.clear();
             self.cached_replay.clear();
             self.replay_generation = None;
@@ -1246,6 +1378,18 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateStore for SecurityState
             return Err(security_store::Error::GenerationExhausted);
         };
         self.commit_generation(Some(located.sector), false, generation, &located.state)
+    }
+
+    #[inline]
+    fn visit_denied_devices(&mut self, visitor: &mut dyn FnMut(DeniedDevice)) -> Result<(), security_store::Error> {
+        let Some(located) = self.current()? else {
+            return Ok(());
+        };
+        self.ensure_replay_cache(&located)?;
+        for denied in self.cached_denied.iter().copied() {
+            visitor(denied);
+        }
+        Ok(())
     }
 
     #[inline]
@@ -2683,5 +2827,100 @@ mod tests {
         assert_eq!(journal.store(&other), Ok(()));
         assert!(restored_departed(&mut journal).is_empty());
         assert!(restored_departed(&mut test_journal(journal.into_storage())).is_empty());
+    }
+
+    /// The deny-list entries the journal holds.
+    #[cfg(feature = "ncp-capacity")]
+    fn restored_denied(journal: &mut TestJournal) -> Vec<DeniedDevice, MAX_PERSISTENT_DENIED_DEVICES> {
+        let mut entries = Vec::new();
+        assert_eq!(journal.visit_denied_devices(&mut |entry| assert_eq!(entries.push(entry), Ok(()))), Ok(()));
+        entries
+    }
+
+    /// A deny-list entry is a kind-0 replay entry with its own selector, as a
+    /// departure marker is: an image that predates it reads it as a legacy
+    /// NWK floor and reads on, so the APS floor after it in the same slot is
+    /// restored; this image restores the entry (and no departure marker
+    /// from it) after a reboot.
+    #[cfg(feature = "ncp-capacity")]
+    #[test]
+    fn a_deny_list_entry_is_an_entry_earlier_images_skip() {
+        let mut journal = test_journal(MockFlash::new());
+        assert_eq!(journal.store(&commissioned_state()), Ok(()));
+        let before = durable_replay(5);
+        let after = durable_replay_for([0x34; 8], key_fingerprint(&[6; 16]), 9);
+        let blocked = DeniedDevice::new([0x6B; 8], DenyKind::Blocked, 4);
+        assert_eq!(journal.commit_replay_counter(before), Ok(()));
+        assert_eq!(journal.commit_denied_device(blocked), Ok(()));
+        assert_eq!(journal.commit_replay_counter(after), Ok(()));
+
+        let raw = raw_replay_entries(&mut journal);
+        assert_eq!(raw.len(), 3);
+        assert_eq!(
+            raw.get(1).copied(),
+            Some(PersistentReplayCounter::Nwk(NwkReplayCounter::new(4, 1, DENIED_DEVICE_SELECTOR, [0x6B; 8])))
+        );
+        let entry = TestJournal::encode_replay_entry(TestJournal::denied_entry(blocked));
+        assert_eq!((entry[16], entry[17], &entry[18..20]), (0, DENIED_DEVICE_SELECTOR, &[0_u8, 0][..]));
+
+        let mut rebooted = test_journal(journal.into_storage());
+        let floors = restored_replay(&mut rebooted);
+        assert_eq!(floors.len(), 2);
+        assert!(floors.contains(&before) && floors.contains(&after));
+        assert_eq!(restored_denied(&mut rebooted).as_slice(), &[blocked]);
+        assert!(restored_departed(&mut rebooted).is_empty());
+    }
+
+    /// Entries survive a rollover, the newest entry of a device wins (also
+    /// appended), a device tombstone (its floors and markers revoked) leaves
+    /// the entry alone, `retain_denied_devices` drops the rejected ones, a
+    /// full list refuses another device and a new network starts without.
+    #[cfg(feature = "ncp-capacity")]
+    #[test]
+    fn deny_list_entries_survive_rollovers_until_cleared() {
+        let mut journal = test_journal(MockFlash::new());
+        assert_eq!(journal.store(&commissioned_state()), Ok(()));
+        let entries: Vec<DeniedDevice, MAX_PERSISTENT_DENIED_DEVICES> = (0_u8..)
+            .take(MAX_PERSISTENT_DENIED_DEVICES)
+            .map(|index| DeniedDevice::new([0x40 | index; 8], DenyKind::Removed, u32::from(index)))
+            .collect();
+        for entry in &entries {
+            assert_eq!(journal.commit_denied_device(*entry), Ok(()));
+        }
+        let extra = DeniedDevice::new([0x7F; 8], DenyKind::Blocked, 99);
+        assert_eq!(journal.commit_denied_device(extra), Err(security_store::Error::Full));
+        let first = *assert_some!(entries.first());
+        let blocked = DeniedDevice::new(first.address, DenyKind::Blocked, 50);
+        assert_eq!(journal.commit_denied_device(blocked), Ok(()));
+        assert_eq!(journal.commit_denied_device(blocked), Ok(()), "the same entry again changes nothing");
+        let mut reread = test_journal(journal.into_storage());
+        assert!(restored_denied(&mut reread).contains(&blocked), "the appended newer entry wins on a rescan");
+        journal = reread;
+
+        let generation_before = assert_some!(generation(&mut journal));
+        let mut counter = 1;
+        while generation(&mut journal) == Some(generation_before) {
+            assert_eq!(journal.commit_replay_counter(durable_replay(counter)), Ok(()));
+            counter = counter.saturating_add(1);
+        }
+        let mut rebooted = test_journal(journal.into_storage());
+        let restored = restored_denied(&mut rebooted);
+        assert_eq!(restored.len(), MAX_PERSISTENT_DENIED_DEVICES);
+        assert!(restored.contains(&blocked) && !restored.contains(&first));
+
+        let second = *assert_some!(entries.get(1));
+        assert_eq!(rebooted.tombstone_replay_counters(ReplayCounterTombstone::Device(second.address)), Ok(()));
+        assert!(restored_denied(&mut rebooted).contains(&second), "a device tombstone keeps its deny entry");
+        assert_eq!(rebooted.retain_denied_devices(&|entry| entry.address != second.address), Ok(1));
+        assert_eq!(rebooted.retain_denied_devices(&|_| true), Ok(0));
+        let mut again = test_journal(rebooted.into_storage());
+        let left = restored_denied(&mut again);
+        assert_eq!(left.len(), MAX_PERSISTENT_DENIED_DEVICES - 1);
+        assert!(!left.iter().any(|entry| entry.address == second.address));
+
+        let mut other = commissioned_state();
+        other.extended_pan_id = [9; 8];
+        assert_eq!(again.store(&other), Ok(()));
+        assert!(restored_denied(&mut again).is_empty());
     }
 }

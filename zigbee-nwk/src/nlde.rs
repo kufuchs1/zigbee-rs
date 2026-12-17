@@ -13320,6 +13320,59 @@ mod tests {
         assert_eq!(header.frame_control.discover_route(), 1);
     }
 
+    /// An end-device child that rejoined through another router (its
+    /// Update-Device reached the Trust Center) is evicted, so the next
+    /// unicast to it goes through its new parent instead of into this node's
+    /// indirect queue; a router child and an unknown device are left alone.
+    #[test]
+    #[cfg(feature = "router")]
+    fn a_child_that_moved_to_another_parent_is_evicted_and_routed_through_it() {
+        #[cfg(feature = "host-passthrough")]
+        use crate::host_events::{NwkDeparture, NwkDepartureCause};
+
+        let mut tc = node(DeviceType::Coordinator, ShortAddress::COORDINATOR);
+        tc.nib.permit_joining = true;
+        neighbour_with_cost(&mut tc, PEER, 1);
+        let sleepy = [0xE2; 8];
+        let child = ShortAddress::new(0x6A21);
+        assert_eq!(tc.handle_child_rejoin(child, sleepy, sleepy_end_device_capability().to_byte(), true), Ok(child));
+        tc.update_address_map(child, sleepy);
+        assert_ok!(tc.enqueue_indirect_for_child(child, &[0x01, 0x02]));
+        // Before the move a unicast waits for the child's poll.
+        assert!(!tc.note_device_joined_through(child, sleepy, PEER), "our own child is left alone");
+
+        assert_eq!(tc.yield_moved_child(&sleepy), Some(child));
+        assert!(tc.neighbors.find_by_short(child).is_none());
+        #[cfg(feature = "host-passthrough")]
+        assert_eq!(
+            tc.take_host_departure(),
+            Some(NwkDeparture {
+                short_address: child,
+                ieee_address:  Some(sleepy),
+                child:         true,
+                cause:         NwkDepartureCause::ChildTimedOut,
+            }),
+            "the host hears a child that left"
+        );
+        assert_eq!(tc.indirect.pending_count(child), 0, "its held frames are dropped");
+        assert!(tc.note_device_joined_through(child, sleepy, PEER), "it keeps its address behind the new parent");
+        tc.mac.clear_tx_history();
+        assert_ok!(block_on(tc.nlde_data_request(child, 30, &[0x00, 0x02], false, true)));
+        drain_scheduled_broadcasts(&mut tc);
+        let history = tc.mac.tx_history();
+        assert_eq!(history.len(), 1);
+        assert_eq!(tx_short_dst(assert_some!(history.first())), Some(PEER), "sent through the new parent at once");
+        assert_eq!(tc.yield_moved_child(&sleepy), None, "only once");
+
+        // A router child and a stranger are not touched.
+        let router = [0xE3; 8];
+        let router_child = ShortAddress::new(0x6A22);
+        assert_eq!(tc.handle_child_rejoin(router_child, router, 0x8E, true), Ok(router_child));
+        assert_eq!(tc.yield_moved_child(&router), None);
+        assert!(tc.neighbors.find_by_short(router_child).is_some());
+        assert_eq!(tc.yield_moved_child(&[0x99; 8]), None);
+    }
+
     /// A parent without a confirmed two-way link, or beyond one hop, is left
     /// to route discovery; the Route Request then names the device's IEEE
     /// address learned from the join.

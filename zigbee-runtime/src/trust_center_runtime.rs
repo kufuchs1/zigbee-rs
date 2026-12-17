@@ -46,7 +46,15 @@
 //!   forged one loses nothing, and never marks it departed, so it never makes
 //!   the device one to evict (see "Departed devices");
 //! * a command claiming the Trust Center's own address is dropped by the APS
-//!   layer.
+//!   layer;
+//! * a device whose key is the restored root's guess, not yet proven by a frame
+//!   under it, may still report under the global key (the APS layer tries it
+//!   after the guess): a legacy router of the restored network, which then
+//!   keeps the global key (`adopt_global_key_of_legacy_parent`); a proven key
+//!   never changes so. Its Update-Devices, like every Update-Device under the
+//!   global key, keep out of the one APS replay floor that key has for every
+//!   sender (the NWK replay floor of the hop that secured them still drops a
+//!   verbatim replay).
 //!
 //! # Departed devices
 //!
@@ -89,13 +97,28 @@
 //! departure stores nothing. The kept devices add at most 8 × 75 bytes to the
 //! snapshot.
 
+//! # Deny list
+//!
+//! The owner can refuse devices: blocked ones (until the owner clears the
+//! entry) and removed ones (a tombstone, until the device associates afresh
+//! while the host has joining open). A join or Trust Center rejoin of such a
+//! device is refused without a command, a secured rejoin answered with a
+//! Remove-Device to its parent, its Request-Key and Verify-Key ignored, and a
+//! denied router's reports dropped. The list cannot take back a network key a
+//! device holds. It lives in the security journal
+//! ([`security_store::DeniedDevice`], one replay-log entry per device that
+//! earlier images skip; 16 with `ncp-capacity`, none otherwise): the owner
+//! commits an entry before the runtime applies it
+//! ([`TrustCenterRuntime::stage_denied_device`]), and a full list makes room
+//! by its oldest tombstone, never by a blocked device.
+
 #[cfg(test)]
 use crate::security_store::RamSecurityStateStore;
 #[cfg(feature = "ncp-capacity")]
 use crate::security_store::{DepartedKey, MAX_PERSISTENT_DEPARTED_KEYS};
 use crate::{
     role::Router,
-    security_store::{self, SecurityStateStore},
+    security_store::{self, DeniedDevice, DenyKind, MAX_PERSISTENT_DENIED_DEVICES, SecurityStateStore},
     trust_center_store::{
         self,
         NetworkKeyRotation,
@@ -260,6 +283,9 @@ pub enum Error {
     Aps(ApsStatus),
     /// A frame counter range is exhausted.
     CounterExhausted,
+    /// The deny list holds its maximum of blocked devices (a removal
+    /// tombstone makes room for a new entry; a blocked one does not).
+    DenyListFull,
     /// The random source failed or returned an unusable key.
     EntropyUnavailable,
     /// The APS key table is full.
@@ -299,6 +325,9 @@ pub struct TrustCenterRuntime<S> {
     /// ([`COUNTER_CHECKPOINT_INTERVAL_SECS`]); `None` while the journal holds
     /// them.
     counters_dirty_secs: Option<u64>,
+    /// Devices this Trust Center refuses (the owner's deny list and removal
+    /// tombstones), as durable in the security store.
+    deny_list: DenyList,
     /// Devices a parent reported gone (Update-Device "device left") under
     /// its own key, kept in the journal with their unique link key
     /// ([`DEPARTED_KEYS`]), and the markers the owner has to make durable.
@@ -364,6 +393,29 @@ struct HostAdmission {
     /// admitted are let in under their `EmberZNet` hashed link key (see
     /// [`TrustCenterRuntime::set_unsecured_rejoins`]).
     unsecured_rejoins: bool,
+}
+
+/// Devices the Trust Center refuses ([`DeniedDevice`]), as the security
+/// store holds them, and the tombstones a fresh association cleared that the
+/// owner has to drop from the store.
+#[derive(Debug)]
+struct DenyList {
+    /// Tombstones cleared in RAM whose durable removal is due.
+    cleared:       Vec<IeeeAddress, MAX_PERSISTENT_DENIED_DEVICES>,
+    /// The entries.
+    entries:       Vec<DeniedDevice, MAX_PERSISTENT_DENIED_DEVICES>,
+    /// The sequence of the next entry.
+    next_sequence: u32,
+}
+
+impl DenyList {
+    /// Why `address` is refused, if it is.
+    fn kind_of(&self, address: IeeeAddress) -> Option<DenyKind> {
+        self.entries.iter().find(|entry| entry.address == address).map(|entry| entry.kind)
+    }
+
+    /// No entries.
+    const fn new() -> Self { Self { cleared: Vec::new(), entries: Vec::new(), next_sequence: 0 } }
 }
 
 /// Devices kept in the journal with their unique link key after a parent
@@ -587,6 +639,49 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
             return Err(Error::NetworkKeyActivationFailed);
         }
         Ok(true)
+    }
+
+    /// A parent whose key is a provisional guess of the restored root
+    /// ([`Self::derive_unknown_ezsp_key`]: it secured-rejoined, and no frame
+    /// has proven the key yet) reported under the default global key, which
+    /// the APS layer still tries for it
+    /// ([`zigbee_aps::security::ApsLinkKeyEntry::global_key_fallback`]): a
+    /// legacy router of the restored network, which never held a key of its
+    /// own. It keeps the global key from now on, as a router that joined on it
+    /// does (origin `DefaultGlobal`, provisional), so the Trust Center secures
+    /// what it sends the router under the key the router holds, and no key is
+    /// derived for it again. Nothing is handed out or registered: the global
+    /// key proves nothing beyond the network key. A key that a frame proved
+    /// (verified) never changes this way. Stored once.
+    fn adopt_global_key_of_legacy_parent<M>(
+        &mut self,
+        device: &mut ZigbeeDevice<M>,
+        indication: &apsme::UpdateDeviceIndication,
+    ) -> Result<(), Error>
+    where
+        M: MacDriver,
+    {
+        let router = indication.source_address;
+        if indication.source_security != apsme::UpdateDeviceSecurity::DefaultGlobalLinkKey {
+            return Ok(());
+        }
+        let Some(entry) = self.table.device(&router).filter(|entry| has_unproven_derived_key(entry)).copied() else {
+            return Ok(());
+        };
+        let location = (entry.parent_address != [0; 8]).then_some((entry.parent_address, entry.short_address));
+        self.table.restore_link_key(
+            router,
+            DEFAULT_TC_LINK_KEY,
+            trust_center::KeyOrigin::DefaultGlobal,
+            trust_center::KeyAttributes::Provisional,
+            location,
+        )?;
+        if let Some(stored) = self.table.device_mut(&router) {
+            stored.join_timeout_remaining_secs = entry.join_timeout_remaining_secs;
+        }
+        self.upsert_table_device(device, router, false)?;
+        log::info!("[TC] {router:02X?} holds the global link key, not its derived one: kept on the global key");
+        Ok(())
     }
 
     /// Add one directional application-link-key request pair to the durable
@@ -903,6 +998,29 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         Ok(true)
     }
 
+    /// The owner dropped the tombstone of `address` from the security store.
+    #[inline]
+    pub fn complete_denied_clearance(&mut self, address: &IeeeAddress) {
+        self.deny_list.cleared.retain(|cleared| cleared != address);
+    }
+
+    /// Apply an entry staged by [`Self::stage_denied_device`] once the owner
+    /// has made it durable (and dropped `evicted` from the store).
+    #[inline]
+    pub fn complete_denied_device(&mut self, entry: DeniedDevice, evicted: Option<IeeeAddress>) {
+        let list = &mut self.deny_list;
+        if let Some(gone) = evicted {
+            list.entries.retain(|kept| kept.address != gone);
+        }
+        list.cleared.retain(|cleared| *cleared != entry.address);
+        list.entries.retain(|kept| kept.address != entry.address);
+        if list.entries.push(entry).is_err() {
+            log::error!("[TC] Deny list entry of {:02X?} staged without room", entry.address);
+        }
+        list.next_sequence = list.next_sequence.max(entry.sequence.wrapping_add(1));
+        log::info!("[TC] {:02X?} refused: {:?}", entry.address, entry.kind);
+    }
+
     /// The owner committed `departed` ([`Self::pending_departed_key`]).
     #[cfg(feature = "ncp-capacity")]
     #[inline]
@@ -1037,6 +1155,13 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         }
         DeliveryProgress::Submitted
     }
+
+    /// The devices this Trust Center refuses: the owner's deny list
+    /// ([`DenyKind::Blocked`]) and removal tombstones
+    /// ([`DenyKind::Removed`]), as durable in the security store.
+    #[inline]
+    #[must_use = "the list is only read"]
+    pub fn denied_devices(&self) -> &[DeniedDevice] { &self.deny_list.entries }
 
     /// Remove one directional pair from the durable application-key allowlist.
     ///
@@ -1439,6 +1564,12 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     /// ([`zigbee_nwk::NwkLayer::note_device_joined_through`]); "device left"
     /// drops a route through that parent. A device that joined through this
     /// node is its child and needs neither.
+    ///
+    /// An end-device child of this node that another router reports admitted
+    /// moved there (a sleepy sensor that looked for a new parent without a
+    /// Leave): it is evicted first ([`ZigbeeDevice::yield_moved_child`]), so
+    /// its unicasts go through the new parent instead of waiting in this
+    /// node's indirect queue for a poll that never comes.
     fn follow_parent_route<M>(
         &self,
         device: &mut ZigbeeDevice<M>,
@@ -1457,9 +1588,8 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         else {
             return;
         };
-        let nwk_mut = device.aps_mut().nwk_mut();
         if indication.status == ApsUpdateDeviceStatus::DeviceLeft {
-            nwk_mut.note_device_left_parent(indication.device_short_address, parent);
+            device.aps_mut().nwk_mut().note_device_left_parent(indication.device_short_address, parent);
             return;
         }
         if matches!(
@@ -1472,8 +1602,32 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
                 require_link_key_update: _,
             } | trust_center::Action::None
         ) {
-            nwk_mut.note_device_joined_through(indication.device_short_address, indication.device_address, parent);
+            if let Some(short) = device.yield_moved_child(&indication.device_address) {
+                log::info!(
+                    "[TC] {:02X?} (0x{:04X}) moved to parent {:02X?}",
+                    indication.device_address,
+                    short.get(),
+                    indication.source_address
+                );
+            }
+            device.aps_mut().nwk_mut().note_device_joined_through(
+                indication.device_short_address,
+                indication.device_address,
+                parent,
+            );
         }
+    }
+
+    /// Forget the entry of `address` once the owner has dropped it from the
+    /// security store ([`SecurityStateStore::retain_denied_devices`]).
+    /// Whether there was one.
+    #[inline]
+    pub fn forget_denied_device(&mut self, address: &IeeeAddress) -> bool {
+        let list = &mut self.deny_list;
+        list.cleared.retain(|cleared| cleared != address);
+        let before = list.entries.len();
+        list.entries.retain(|entry| entry.address != *address);
+        before != list.entries.len()
     }
 
     /// Forget a device at the host's request (`TBL_INVALIDATE`, spec 8.3
@@ -1647,6 +1801,10 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     where
         M: MacDriver,
     {
+        if self.deny_list.kind_of(indication.source_address).is_some() {
+            log::warn!("[TC] Ignoring Request-Key from denied {:02X?}", indication.source_address);
+            return Ok(());
+        }
         if indication.key_type == ApsRequestKeyType::TrustCenterLink
             && !self.answers_global_key_request(device, indication.source_address)
         {
@@ -1738,8 +1896,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     where
         M: MacDriver,
     {
-        if !self.accepts_parent(device, &indication)? {
-            log::warn!("[TC] Ignoring Update-Device from an unregistered parent");
+        if self.screens_out(device, &indication).await? {
             return Ok(());
         }
         let private_key = self.rejoin_private_key(device, &mut policy, &indication);
@@ -1848,6 +2005,10 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     where
         M: MacDriver,
     {
+        if self.deny_list.kind_of(indication.source_address).is_some() {
+            log::warn!("[TC] Ignoring Verify-Key from denied {:02X?}", indication.source_address);
+            return Ok(());
+        }
         let action = match self.table.handle_verify_key(device.mac_mut(), indication) {
             Ok(action) => action,
             Err(error) => {
@@ -1947,6 +2108,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         self.restore_before_replay(device)?;
         #[cfg(feature = "ncp-capacity")]
         self.restore_departed_keys(replay_store)?;
+        self.restore_deny_list(replay_store)?;
         device.restore_incoming_replay_state(replay_store)?;
         if live_ref(&self.state, self.live).and_then(PersistentTrustCenterState::rotation).is_some_and(|rotation| {
             rotation.method == NetworkKeyUpdateMethod::Broadcast
@@ -2109,6 +2271,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
             network_key_cooldown_started: None,
             last_transport_error: None,
             counters_dirty_secs: None,
+            deny_list: DenyList::new(),
             #[cfg(feature = "ncp-capacity")]
             departed_keys: DepartedKeys::new(),
             global_key_admissions: Vec::new(),
@@ -2176,6 +2339,16 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
             Ok(0)
         }
     }
+
+    /// A removal tombstone a fresh association cleared, which the owner
+    /// drops from the security store
+    /// ([`SecurityStateStore::retain_denied_devices`]) and then completes
+    /// ([`Self::complete_denied_clearance`]). Until then the store still
+    /// holds it: a restart before that refuses the device again (fail
+    /// closed), until its next fresh association.
+    #[inline]
+    #[must_use = "the clearance is only read"]
+    pub fn pending_denied_clearance(&self) -> Option<IeeeAddress> { self.deny_list.cleared.first().copied() }
 
     /// The markers of departed devices kept with their key (a departure
     /// reported under the parent's own key) that the owner has yet to commit to
@@ -2462,6 +2635,68 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         self.commit_global_aps(device, start, reserve_end(start)?)
     }
 
+    /// Refuse an Update-Device that concerns a denied device; whether it was
+    /// refused (nothing else is done for it then).
+    ///
+    /// * a denied parent's reports are ignored;
+    /// * a join or Trust Center rejoin of a denied device is refused without a
+    ///   command, unless a fresh association (an unsecured join) of a removed
+    ///   device comes while the host has joining open: that clears its
+    ///   tombstone and the join goes on as any other;
+    /// * a secured rejoin (the device holds the network key) is answered with a
+    ///   Remove-Device to its parent;
+    /// * a departure goes through.
+    async fn refuses_denied<M>(
+        &mut self,
+        device: &mut ZigbeeDevice<M>,
+        indication: &apsme::UpdateDeviceIndication,
+    ) -> Result<bool, Error>
+    where
+        M: MacDriver,
+    {
+        if self.deny_list.kind_of(indication.source_address).is_some() {
+            log::warn!("[TC] Ignoring Update-Device from denied parent {:02X?}", indication.source_address);
+            return Ok(true);
+        }
+        let Some(kind) = self.deny_list.kind_of(indication.device_address) else {
+            return Ok(false);
+        };
+        let address = indication.device_address;
+        match indication.status {
+            ApsUpdateDeviceStatus::DeviceLeft => return Ok(false),
+            ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin
+                if kind == DenyKind::Removed && self.host_admission.join_window =>
+            {
+                let list = &mut self.deny_list;
+                list.entries.retain(|entry| entry.address != address);
+                if !list.cleared.contains(&address) && list.cleared.push(address).is_err() {
+                    log::error!("[TC] No room to clear the tombstone of {address:02X?} durably");
+                }
+                log::info!("[TC] {address:02X?} joins afresh: its removal tombstone is cleared");
+                return Ok(false);
+            },
+            ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin => {
+                log::warn!("[TC] Denied {address:02X?} rejoined: removed through its parent");
+                #[cfg(feature = "host-passthrough")]
+                self.host_events.update_device(*indication, false);
+                self.execute_action(device, trust_center::Action::RemoveDevice {
+                    device_address:       address,
+                    device_short_address: indication.device_short_address,
+                    parent_address:       indication.source_address,
+                })
+                .await?;
+                return Ok(true);
+            },
+            ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin
+            | ApsUpdateDeviceStatus::StandardDeviceTrustCenterRejoin
+            | _ => {},
+        }
+        log::warn!("[TC] Denied {address:02X?} refused ({:?}, {kind:?})", indication.status);
+        #[cfg(feature = "host-passthrough")]
+        self.host_events.update_device(*indication, false);
+        Ok(true)
+    }
+
     /// Register the router that sent `indication` without being in the
     /// table, when it authenticated as a router of the network this Trust
     /// Center took over does (`EmberZNet` accepts both):
@@ -2658,6 +2893,34 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
             device.aps().nwk().security().secondary_key().is_some().then_some(self.last_poll_us);
         self.last_transport_error = None;
         self.counters_dirty_secs = None;
+        Ok(())
+    }
+
+    /// Load the deny list of the security store: the newest entry of each
+    /// device.
+    fn restore_deny_list<R>(&mut self, replay_store: &mut R) -> Result<(), Error>
+    where
+        R: SecurityStateStore,
+    {
+        let list = &mut self.deny_list;
+        *list = DenyList::new();
+        replay_store.visit_denied_devices(&mut |entry| match list
+            .entries
+            .iter_mut()
+            .find(|stored| stored.address == entry.address)
+        {
+            Some(stored) => {
+                if entry.sequence >= stored.sequence {
+                    *stored = entry;
+                }
+            },
+            None => {
+                if list.entries.push(entry).is_err() {
+                    log::warn!("[TC] Deny list entry of {:02X?} beyond the list's room skipped", entry.address);
+                }
+            },
+        })?;
+        list.next_sequence = list.entries.iter().map(|entry| entry.sequence.wrapping_add(1)).max().unwrap_or_default();
         Ok(())
     }
 
@@ -3295,6 +3558,30 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         Ok(())
     }
 
+    /// Whether an Update-Device is dropped before the Trust Center decides
+    /// on it: its parent is not registered ([`Self::accepts_parent`]), or a
+    /// denied device is concerned ([`Self::refuses_denied`]). Otherwise a
+    /// legacy parent proven to hold the global key keeps it
+    /// ([`Self::adopt_global_key_of_legacy_parent`]).
+    async fn screens_out<M>(
+        &mut self,
+        device: &mut ZigbeeDevice<M>,
+        indication: &apsme::UpdateDeviceIndication,
+    ) -> Result<bool, Error>
+    where
+        M: MacDriver,
+    {
+        if !self.accepts_parent(device, indication)? {
+            log::warn!("[TC] Ignoring Update-Device from an unregistered parent");
+            return Ok(true);
+        }
+        if self.refuses_denied(device, indication).await? {
+            return Ok(true);
+        }
+        self.adopt_global_key_of_legacy_parent(device, indication)?;
+        Ok(false)
+    }
+
     /// Ask the remote parent `parent_address` to remove `device_address`.
     async fn send_remote_remove_device<M>(
         &mut self,
@@ -3465,6 +3752,45 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         self.commit()?;
         self.application_key_since = Some(device.mac().monotonic_micros());
         Ok(())
+    }
+
+    /// The entry that refuses `address` as `kind` from now on, for the owner
+    /// to commit to the security store
+    /// ([`SecurityStateStore::commit_denied_device`]) before
+    /// [`Self::complete_denied_device`], and the tombstone it evicts (the
+    /// oldest one, when the list is full), which the owner drops from the
+    /// store first. Nothing changes here.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Policy`] for an address that names no single device or this
+    /// Trust Center itself; [`Error::DenyListFull`] when every entry is a
+    /// blocked device.
+    #[inline]
+    pub fn stage_denied_device<M>(
+        &self,
+        device: &ZigbeeDevice<M>,
+        address: IeeeAddress,
+        kind: DenyKind,
+    ) -> Result<(DeniedDevice, Option<IeeeAddress>), Error>
+    where
+        M: MacDriver,
+    {
+        if address == [0; 8] || address == [0xFF; 8] || address == device.aps().nwk().nib().ieee_address {
+            return Err(Error::Policy(trust_center::Error::InvalidAddress));
+        }
+        let entries = &self.deny_list.entries;
+        let evicted = if entries.iter().any(|entry| entry.address == address) || !entries.is_full() {
+            None
+        } else {
+            let oldest = entries
+                .iter()
+                .filter(|entry| entry.kind == DenyKind::Removed)
+                .min_by_key(|entry| entry.sequence)
+                .ok_or(Error::DenyListFull)?;
+            Some(oldest.address)
+        };
+        Ok((DeniedDevice::new(address, kind, self.deny_list.next_sequence), evicted))
     }
 
     /// Durably mark `address` for removal through `parent_address`,
@@ -3774,6 +4100,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         write_field!(last_poll_us, 0);
         write_field!(last_transport_error, None);
         write_field!(counters_dirty_secs, None);
+        write_field!(deny_list, DenyList::new());
         #[cfg(feature = "ncp-capacity")]
         write_field!(departed_keys, DepartedKeys::new());
         write_field!(global_key_admissions, Vec::new());
@@ -3791,6 +4118,14 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         #[cfg(feature = "host-passthrough")]
         write_field!(host_events, HostEvents::new());
     }
+}
+
+/// Whether `entry` holds the key the restored root derives for it, not yet
+/// proven by a frame under it: the APS layer then still tries the default
+/// global key for the device.
+const fn has_unproven_derived_key(entry: &trust_center::Device) -> bool {
+    matches!(entry.key_origin, trust_center::KeyOrigin::EzspHashed)
+        && matches!(entry.key_attributes, trust_center::KeyAttributes::Provisional)
 }
 
 /// The live state, if any (a field-level borrow, so the other runtime
@@ -4018,7 +4353,8 @@ where
         reservation.current(),
         reservation.limit(),
         stored.device.ieee_address,
-    );
+    )
+    .with_global_key_fallback(has_unproven_derived_key(&stored.device));
     device.aps_mut().security_mut().add_key(entry).map_err(|_full| Error::KeyTableFull)
 }
 
@@ -4528,6 +4864,7 @@ mod tests {
         let &mut TrustCenterRuntime {
             application_key_since: _,
             counters_dirty_secs: _,
+            deny_list: _,
             #[cfg(feature = "ncp-capacity")]
                 departed_keys: _,
             #[cfg(feature = "global-aps-counter")]
@@ -6641,6 +6978,294 @@ mod tests {
         assert!(assert_some!(stored_device(runtime.store_mut(), CHILD_B)).network_key_pending);
         assert_eq!(assert_some!(stored_device(runtime.store_mut(), CHILD_A)).device.link_key, router_key);
         assert!(!device.mac().tx_history().is_empty(), "the network key goes out through the router");
+    }
+
+    /// A legacy router of the restored network (it holds only the global
+    /// link key) that secured-rejoined gets the key the root derives for it,
+    /// provisional: the APS layer keeps trying the global key for it. Its
+    /// next Update-Device under the global key keeps it on the global key
+    /// (no key derived for it again, stored once) and admits the joiner
+    /// through it. A verified derived key never changes that way.
+    #[cfg(feature = "ncp-capacity")]
+    #[test]
+    fn a_restored_legacy_router_keeps_the_global_key_its_reports_prove() {
+        use zigbee_aps::security::derive_ezsp_hashed_link_key;
+
+        let mut device = coordinator();
+        lenient(&mut device);
+        let router_short = assert_some!(add_sleepy_child(&mut device, CHILD_A));
+        let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
+        assert_ok!(block_on(runtime.initialize(&mut device)));
+        let root = [0x3C; 16];
+        assert_ok!(runtime.set_ezsp_hashed_link_key_root(&mut device, Some(root)));
+        assert_ok!(block_on(runtime.handle_indication(
+            &mut device,
+            apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                CHILD_A,
+                router_short,
+                TC,
+                ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin
+            )),
+        )));
+        let derived = derive_ezsp_hashed_link_key(&root, &CHILD_A);
+        let entry = assert_some!(device.aps().security().find_key(&CHILD_A, ApsKeyType::TrustCenterLinkKey));
+        assert_eq!(entry.key, derived);
+        assert!(entry.global_key_fallback, "an unproven derived key keeps the global key open");
+        assert!(device.aps().security().global_key_fallback_open(&CHILD_A));
+
+        assert_ok!(block_on(runtime.handle_indication(
+            &mut device,
+            update_through(
+                ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
+                apsme::UpdateDeviceSecurity::DefaultGlobalLinkKey,
+                router_short
+            ),
+        )));
+        let router = *assert_some!(runtime.table().device(&CHILD_A));
+        assert_eq!(router.key_origin, trust_center::KeyOrigin::DefaultGlobal);
+        assert_eq!(router.link_key, DEFAULT_TC_LINK_KEY);
+        assert_eq!((router.parent_address, router.short_address), (TC, router_short), "its location stays");
+        let stored = assert_some!(stored_device(runtime.store_mut(), CHILD_A));
+        assert_eq!(stored.device.key_origin, trust_center::KeyOrigin::DefaultGlobal);
+        let replaced = assert_some!(device.aps().security().find_key(&CHILD_A, ApsKeyType::TrustCenterLinkKey));
+        assert_eq!(replaced.key, DEFAULT_TC_LINK_KEY);
+        assert!(!replaced.global_key_fallback);
+        assert_eq!(assert_some!(runtime.table().device(&CHILD_B)).parent_address, CHILD_A, "the joiner is admitted");
+        // A later secured rejoin derives nothing for it again.
+        assert_ok!(block_on(runtime.handle_indication(
+            &mut device,
+            apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                CHILD_A,
+                router_short,
+                TC,
+                ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin
+            )),
+        )));
+        assert_eq!(assert_some!(runtime.table().device(&CHILD_A)).link_key, DEFAULT_TC_LINK_KEY);
+
+        // A proven (verified) derived key stays whatever the global key says.
+        let mut proven_device = coordinator();
+        lenient(&mut proven_device);
+        let proven_short = assert_some!(add_sleepy_child(&mut proven_device, CHILD_A));
+        let mut proven_runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
+        assert_ok!(block_on(proven_runtime.initialize(&mut proven_device)));
+        assert_ok!(proven_runtime.set_ezsp_hashed_link_key_root(&mut proven_device, Some(root)));
+        assert_ok!(block_on(proven_runtime.handle_indication(
+            &mut proven_device,
+            apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                CHILD_A,
+                proven_short,
+                TC,
+                ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin
+            )),
+        )));
+        proven_device.aps_mut().security_mut().commit_frame_counter(&CHILD_A, ApsKeyType::TrustCenterLinkKey, 5);
+        run_seconds(&mut proven_runtime, &mut proven_device, 1);
+        assert_ok!(block_on(proven_runtime.handle_indication(
+            &mut proven_device,
+            update_through(
+                ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin,
+                apsme::UpdateDeviceSecurity::DefaultGlobalLinkKey,
+                proven_short
+            ),
+        )));
+        let proven_router = *assert_some!(proven_runtime.table().device(&CHILD_A));
+        assert_eq!(proven_router.key_origin, trust_center::KeyOrigin::EzspHashed);
+        assert_eq!(proven_router.key_attributes, trust_center::KeyAttributes::Verified);
+        assert_eq!(proven_router.link_key, derived);
+    }
+
+    /// A sleepy child of the coordinator looks for a new parent without a
+    /// Leave (an Aqara-class sensor after a coordinator reset) and
+    /// secured-rejoins through a router, keeping its address: the router's
+    /// admitted Update-Device evicts the stale child entry (the child-table
+    /// snapshot changes), so unicasts to it no longer wait in the
+    /// coordinator's indirect queue. A refused rejoin evicts nothing.
+    #[test]
+    fn a_child_that_rejoined_through_a_router_is_no_longer_held_as_a_child() {
+        let router_short = ShortAddress::new(0x4C21);
+        let moved = ShortAddress::new(0x23D9);
+        let setup = |admit: bool| {
+            let mut device = coordinator();
+            lenient(&mut device);
+            device.bdb_mut().attributes_mut().trust_center_admit_secured_rejoins = admit;
+            device.bdb_mut().attributes_mut().trust_center_allow_rejoins = admit;
+            let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
+            let initialized = block_on(runtime.initialize(&mut device));
+            assert!(initialized.is_ok(), "{initialized:?}");
+            device.aps_mut().nwk_mut().update_neighbor_address(router_short, CHILD_A);
+            let capability = sleepy_capability();
+            assert_eq!(device.aps_mut().nwk_mut().handle_child_rejoin(moved, CHILD_B, capability, true), Ok(moved));
+            (device, runtime)
+        };
+        let held = |device: &ZigbeeDevice<mock::Mac>| {
+            device.aps().nwk().neighbor_table().children().any(|child| child.ieee_address == CHILD_B)
+        };
+        let rejoin = update_through(
+            ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin,
+            apsme::UpdateDeviceSecurity::DefaultGlobalLinkKey,
+            router_short,
+        );
+
+        // Refused (an unknown device, secured rejoins off): kept.
+        let (mut refusing, mut refusing_runtime) = setup(false);
+        assert_ok!(block_on(refusing_runtime.handle_indication(&mut refusing, rejoin)));
+        assert!(held(&refusing), "a refused rejoin does not move the child");
+
+        let (mut device, mut runtime) = setup(true);
+        assert!(held(&device));
+        let snapshot = device.aps().nwk().child_table_fingerprint();
+        assert_ok!(block_on(runtime.handle_indication(&mut device, rejoin)));
+        assert!(!held(&device), "the moved child is evicted");
+        assert_ne!(device.aps().nwk().child_table_fingerprint(), snapshot, "the child-table snapshot changes");
+        assert_eq!(assert_some!(runtime.table().device(&CHILD_B)).parent_address, CHILD_A);
+    }
+
+    /// Make `address` refused as `kind`, durably first (as the router app
+    /// does).
+    #[cfg(feature = "ncp-capacity")]
+    fn deny<S>(
+        runtime: &mut TrustCenterRuntime<S>,
+        device: &ZigbeeDevice<mock::Mac>,
+        security_store: &mut RamSecurityStateStore,
+        address: IeeeAddress,
+        kind: DenyKind,
+    ) -> Option<IeeeAddress>
+    where
+        S: TrustCenterDeviceStore,
+    {
+        let (entry, evicted) = runtime.stage_denied_device(device, address, kind).ok()?;
+        if let Some(gone) = evicted {
+            security_store.retain_denied_devices(&|kept| kept.address != gone).ok()?;
+            let _: bool = runtime.forget_denied_device(&gone);
+        }
+        security_store.commit_denied_device(entry).ok()?;
+        runtime.complete_denied_device(entry, evicted);
+        evicted
+    }
+
+    /// A blocked device is refused whatever it tries: a join (even while the
+    /// host has joining open), a Trust Center rejoin, a Request-Key and a
+    /// Verify-Key; a secured rejoin gets it removed through its parent. The
+    /// entry survives a restart (the security store holds it). A device that
+    /// is not on the list joins as before.
+    #[cfg(feature = "ncp-capacity")]
+    #[test]
+    fn a_blocked_device_is_refused_and_stays_refused_after_a_restart() {
+        let (mut device, mut security_store) = coordinator_with_security_store();
+        lenient(&mut device);
+        let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
+        assert_ok!(block_on(runtime.initialize_with_security_store(&mut device, &mut security_store)));
+        runtime.set_join_window(true);
+        assert_eq!(deny(&mut runtime, &device, &mut security_store, CHILD_A, DenyKind::Blocked), None);
+        assert_eq!(
+            runtime.stage_denied_device(&device, TC, DenyKind::Blocked).err(),
+            Some(Error::Policy(trust_center::Error::InvalidAddress)),
+            "the Trust Center itself is never refused"
+        );
+
+        let short = ShortAddress::new(0x2345);
+        device.mac_mut().clear_tx_history();
+        begin_join(&mut runtime, &mut device, CHILD_A, short);
+        assert!(runtime.table().device(&CHILD_A).is_none(), "a blocked join is refused");
+        assert!(device.mac().tx_history().is_empty(), "no network key goes out");
+        assert_eq!(joined(runtime.take_host_event()), Some((CHILD_A, false)));
+        assert_ok!(block_on(runtime.handle_indication(
+            &mut device,
+            apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                CHILD_A,
+                short,
+                TC,
+                ApsUpdateDeviceStatus::StandardDeviceTrustCenterRejoin
+            )),
+        )));
+        assert!(runtime.table().device(&CHILD_A).is_none(), "a Trust Center rejoin is refused");
+        assert_ok!(block_on(runtime.handle_indication(
+            &mut device,
+            apsme::SecurityIndication::RequestKey(apsme::RequestKeyIndication::new(
+                ApsRequestKeyType::TrustCenterLink,
+                None,
+                CHILD_A
+            )),
+        )));
+        assert!(device.mac().tx_history().is_empty(), "no key for a blocked device");
+        // It holds the network key and secured-rejoins: removed through its
+        // parent.
+        assert_ok!(block_on(runtime.handle_indication(
+            &mut device,
+            apsme::SecurityIndication::UpdateDevice(apsme::UpdateDeviceIndication::new(
+                CHILD_A,
+                short,
+                TC,
+                ApsUpdateDeviceStatus::StandardDeviceSecuredRejoin
+            )),
+        )));
+        assert!(runtime.table().device(&CHILD_A).is_none(), "a secured rejoin admits nothing");
+        assert!(
+            assert_some!(runtime.live_state())
+                .pending_unknown_removals()
+                .iter()
+                .any(|pending| pending.device_address == CHILD_A),
+            "the removal through its parent is staged"
+        );
+
+        // Another device joins as before.
+        begin_join(&mut runtime, &mut device, CHILD_B, ShortAddress::new(0x3456));
+        assert!(runtime.table().device(&CHILD_B).is_some());
+
+        let mut restarted = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
+        assert_ok!(block_on(restarted.initialize_with_security_store(&mut device, &mut security_store)));
+        assert_eq!(restarted.denied_devices().len(), 1);
+        assert_eq!(assert_some!(restarted.denied_devices().first()).kind, DenyKind::Blocked);
+        restarted.set_join_window(true);
+        begin_join(&mut restarted, &mut device, CHILD_A, short);
+        assert!(restarted.table().device(&CHILD_A).is_none(), "still refused after a restart");
+    }
+
+    /// The tombstone of a removed device refuses it until it associates
+    /// afresh while the host has joining open: that join clears the tombstone
+    /// (the owner then drops it from the store) and is admitted. A full list
+    /// makes room by its oldest tombstone, never by a blocked device.
+    #[cfg(feature = "ncp-capacity")]
+    #[test]
+    fn a_removal_tombstone_yields_to_a_fresh_association_in_a_join_window() {
+        let (mut device, mut security_store) = coordinator_with_security_store();
+        lenient(&mut device);
+        let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
+        assert_ok!(block_on(runtime.initialize_with_security_store(&mut device, &mut security_store)));
+        assert_eq!(deny(&mut runtime, &device, &mut security_store, CHILD_A, DenyKind::Removed), None);
+        let short = ShortAddress::new(0x2345);
+
+        // Joining open on the coordinator alone (not the host's window).
+        begin_join(&mut runtime, &mut device, CHILD_A, short);
+        assert!(runtime.table().device(&CHILD_A).is_none(), "refused outside the host's join window");
+        assert_eq!(runtime.pending_denied_clearance(), None);
+
+        runtime.set_join_window(true);
+        begin_join(&mut runtime, &mut device, CHILD_A, short);
+        assert!(runtime.table().device(&CHILD_A).is_some(), "a fresh association in the window is admitted");
+        assert_eq!(runtime.denied_devices(), []);
+        assert_eq!(runtime.pending_denied_clearance(), Some(CHILD_A));
+        assert_ok!(security_store.retain_denied_devices(&|entry| entry.address != CHILD_A));
+        runtime.complete_denied_clearance(&CHILD_A);
+        assert_eq!(runtime.pending_denied_clearance(), None);
+
+        // Full: the oldest tombstone goes, blocked devices never do.
+        let addresses: Vec<IeeeAddress, MAX_PERSISTENT_DENIED_DEVICES> =
+            (0_u8..).take(MAX_PERSISTENT_DENIED_DEVICES).map(|index| [0x50 | index; 8]).collect();
+        for (index, address) in addresses.iter().enumerate() {
+            let kind = if index == 1 { DenyKind::Removed } else { DenyKind::Blocked };
+            assert_eq!(deny(&mut runtime, &device, &mut security_store, *address, kind), None);
+        }
+        let oldest_tombstone = *assert_some!(addresses.get(1));
+        assert_eq!(
+            deny(&mut runtime, &device, &mut security_store, CHILD_B, DenyKind::Removed),
+            Some(oldest_tombstone)
+        );
+        assert!(!runtime.denied_devices().iter().any(|entry| entry.address == oldest_tombstone));
+        // Every entry blocked: nothing makes room.
+        assert_eq!(deny(&mut runtime, &device, &mut security_store, CHILD_B, DenyKind::Blocked), None);
+        assert_eq!(runtime.stage_denied_device(&device, [0x7E; 8], DenyKind::Blocked).err(), Some(Error::DenyListFull));
     }
 
     /// A key-pair entry that is not the derived key (anyone holding the

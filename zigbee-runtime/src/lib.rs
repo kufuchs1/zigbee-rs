@@ -1940,6 +1940,24 @@ impl<M: MacDriver, R: role::Parenting> ZigbeeDevice<M, R> {
         }
         Ok(staged)
     }
+
+    /// Evict the end-device child `ieee` that another router reported
+    /// joined or rejoined through it
+    /// ([`zigbee_nwk::NwkLayer::yield_moved_child`]); the next child-table
+    /// snapshot drops it. Nothing is evicted while a durable child
+    /// transaction (a Remove-Device, a departure or an address reassignment)
+    /// still needs service: that transaction owns the child table until it
+    /// completes. Returns the evicted short address.
+    #[cfg(feature = "router")]
+    #[inline]
+    pub fn yield_moved_child(&mut self, ieee: &IeeeAddress) -> Option<ShortAddress> {
+        let state = R::parent_state(&self.role_state);
+        if state.pending_child_removal || state.child_departure_pending || state.child_reassignment_pending {
+            log::info!("[Runtime] {ieee:02X?} moved while a child transaction is pending: kept for now");
+            return None;
+        }
+        self.bdb.zdo_mut().aps_mut().nwk_mut().yield_moved_child(ieee)
+    }
 }
 
 /// Test-only accessors for the parent runtime state, so parent tests reach the
@@ -8851,6 +8869,7 @@ mod resume_tests {
         role::{self, EndDevice, Router},
         security_store::{
             self,
+            DeniedDevice,
             DepartedKey,
             PersistentReplayCounter,
             PersistentSecurityState,
@@ -8970,6 +8989,10 @@ mod resume_tests {
     }
 
     impl SecurityStateStore for FailingReplayStore {
+        fn commit_denied_device(&mut self, denied: DeniedDevice) -> Result<(), security_store::Error> {
+            self.inner.commit_denied_device(denied)
+        }
+
         fn commit_departed_key(&mut self, departed: DepartedKey) -> Result<(), security_store::Error> {
             self.inner.commit_departed_key(departed)
         }
@@ -8984,6 +9007,13 @@ mod resume_tests {
         }
 
         fn load(&mut self) -> Result<Option<PersistentSecurityState>, security_store::Error> { self.inner.load() }
+
+        fn retain_denied_devices(
+            &mut self,
+            retain: &dyn Fn(DeniedDevice) -> bool,
+        ) -> Result<usize, security_store::Error> {
+            self.inner.retain_denied_devices(retain)
+        }
 
         fn retain_departed_keys(
             &mut self,
@@ -9046,6 +9076,10 @@ mod resume_tests {
             } else {
                 self.inner.tombstone_replay_counters(tombstone)
             }
+        }
+
+        fn visit_denied_devices(&mut self, visitor: &mut dyn FnMut(DeniedDevice)) -> Result<(), security_store::Error> {
+            self.inner.visit_denied_devices(visitor)
         }
 
         fn visit_departed_keys(&mut self, visitor: &mut dyn FnMut(DepartedKey)) -> Result<(), security_store::Error> {
@@ -14675,6 +14709,7 @@ mod parent_router_tests {
         role::Router,
         security_store::{
             self,
+            DeniedDevice,
             DepartedKey,
             PersistentReplayCounter,
             PersistentSecurityState,
@@ -14791,6 +14826,10 @@ mod parent_router_tests {
     }
 
     impl SecurityStateStore for KeyForwardingStore {
+        fn commit_denied_device(&mut self, denied: DeniedDevice) -> Result<(), security_store::Error> {
+            self.inner.commit_denied_device(denied)
+        }
+
         fn commit_departed_key(&mut self, departed: DepartedKey) -> Result<(), security_store::Error> {
             self.inner.commit_departed_key(departed)
         }
@@ -14808,6 +14847,13 @@ mod parent_router_tests {
         }
 
         fn load(&mut self) -> Result<Option<PersistentSecurityState>, security_store::Error> { self.inner.load() }
+
+        fn retain_denied_devices(
+            &mut self,
+            retain: &dyn Fn(DeniedDevice) -> bool,
+        ) -> Result<usize, security_store::Error> {
+            self.inner.retain_denied_devices(retain)
+        }
 
         fn retain_departed_keys(
             &mut self,
@@ -14850,6 +14896,10 @@ mod parent_router_tests {
         ) -> Result<(), security_store::Error> {
             // The trait's own answer: this store keeps no durable tombstones.
             Err(security_store::Error::Hardware)
+        }
+
+        fn visit_denied_devices(&mut self, visitor: &mut dyn FnMut(DeniedDevice)) -> Result<(), security_store::Error> {
+            self.inner.visit_denied_devices(visitor)
         }
 
         fn visit_departed_keys(&mut self, visitor: &mut dyn FnMut(DepartedKey)) -> Result<(), security_store::Error> {
