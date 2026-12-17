@@ -359,7 +359,7 @@ pub struct NwkCounters {
     /// Unicast frames of other devices relayed onwards.
     pub relayed_unicasts:       u32,
     /// Unicasts the full NWK retry queue could not keep for a
-    /// retransmission (`EmberZNet`'s `NWK_RETRY_OVERFLOW`; [`retry`]).
+    /// retransmission (`EmberZNet`'s `NWK_RETRY_OVERFLOW`; module `retry`).
     pub retry_overflows:        u32,
     /// Route discoveries this device started (Route Requests originated).
     pub route_discoveries:      u32,

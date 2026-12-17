@@ -2406,7 +2406,7 @@ impl<M: MacDriver> NwkLayer<M> {
     /// [`Self::nlde_data_request`] for a frame whose sender learns its
     /// outcome end to end (an APS ACK it waits for): a unicast its next hop
     /// did not acknowledge may wait in the NWK retry queue
-    /// ([`crate::retry`]) and is confirmed as accepted, as a frame queued
+    /// (module `retry`) and is confirmed as accepted, as a frame queued
     /// for a sleepy child is. A router image has no retry
     /// queue: there it is [`Self::nlde_data_request`].
     ///

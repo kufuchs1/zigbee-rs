@@ -578,9 +578,25 @@ fn assert_transient_send_errors_are_paced(send_stage: TclkStage, retry_stage: Tc
     assert_paced_step(&mut bdb, TICK_US, send_stage, await_stage, 3);
 }
 
+#[cfg(not(feature = "ncp-capacity"))]
 #[test]
 fn node_desc_send_errors_are_paced_without_spending_other_budgets() {
     assert_transient_send_errors_are_paced(TclkStage::SendNodeDesc, TclkStage::RetryNodeDesc, TclkStage::AwaitNodeDesc);
+}
+
+/// With the NWK retry queue of the coordinator NCP's tables (`ncp-capacity`)
+/// a `Node_Desc_req` (APS data that asks for an APS ACK) whose next hop did
+/// not acknowledge it waits in that queue and is confirmed as accepted: the
+/// send error never reaches the exchange, which opens its response window
+/// after the one transmission and spends no other budget. The queue's
+/// retransmissions are `zigbee-nwk`'s (`retry`).
+#[cfg(feature = "ncp-capacity")]
+#[test]
+fn node_desc_no_ack_waits_in_the_nwk_retry_queue() {
+    let mut bdb = assert_some!(steered_bdb());
+    set_stage(&mut bdb, TclkStage::SendNodeDesc);
+    bdb.zdo_mut().aps_mut().nwk_mut().mac_mut().set_tx_failures(2);
+    assert_paced_step(&mut bdb, 0, TclkStage::SendNodeDesc, TclkStage::AwaitNodeDesc, 1);
 }
 
 #[test]

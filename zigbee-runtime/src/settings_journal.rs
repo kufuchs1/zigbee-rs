@@ -48,7 +48,7 @@ const RECORD_MAGIC: [u8; 4] = *b"ZBST";
 /// Version of the record layout of a kind-0 record.
 const RECORD_VERSION: u8 = 1;
 /// Version of the record layout of a record of another kind, whose kind is
-/// byte [`RECORD_KIND_OFFSET`]; images before the kinds skip it.
+/// byte 6 of the record; images before the kinds skip it.
 pub const KINDED_RECORD_VERSION: u8 = 2;
 /// Offset of the kind of a [`KINDED_RECORD_VERSION`] record.
 const RECORD_KIND_OFFSET: usize = 6;
