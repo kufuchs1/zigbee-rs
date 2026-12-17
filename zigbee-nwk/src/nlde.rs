@@ -12370,6 +12370,78 @@ mod tests {
         assert_eq!(assert_some!(parent.mac.tx_history().get(1)).payload.as_slice(), queued.as_slice());
     }
 
+    /// A device that polls but is no child of ours (dropped without a
+    /// Leave) gets a NWK Leave (request, rejoin) at its next poll; at most
+    /// one per source per 30 s.
+    #[test]
+    #[cfg(feature = "router")]
+    fn a_stray_poller_gets_one_leave_with_rejoin_at_its_next_poll() {
+        use crate::stray_poll::STRAY_POLL_LEAVE_INTERVAL_US;
+        let mut parent = node(DeviceType::Coordinator, ShortAddress::COORDINATOR);
+        let stray = MacAddress::Short(PAN, ORIGIN);
+        assert_eq!(assert_ok!(block_on(parent.service_child_data_request(stray))), ChildPollOutcome::UnknownChild);
+        assert_eq!(parent.indirect.pending_count(ORIGIN), 1, "a Leave waits for the next poll");
+        assert!(parent.mac.indirect_pending_history().contains(&(stray, true)), "Frame Pending armed");
+        assert_eq!(parent.counters().stray_poll_leaves, 1);
+
+        let delivered = assert_ok!(block_on(parent.service_child_data_request(stray)));
+        assert_eq!(delivered, ChildPollOutcome::Delivered {
+            child:        ORIGIN,
+            more_pending: false,
+            kind:         IndirectFrameKind::Leave,
+        });
+        let sent = assert_some!(parent.mac.tx_history().last()).payload.as_slice().to_vec();
+        let (header, consumed) = assert_some!(NwkHeader::parse(&sent));
+        assert_eq!((header.dst_addr, header.radius), (ORIGIN, 1));
+        let command = assert_some!(sent.get(consumed..));
+        assert_eq!(command.first(), Some(&u8::from(NwkCommandId::Leave)));
+        let leave = assert_some!(LeaveCommand::parse(assert_some!(command.get(1..))));
+        assert!(leave.request && leave.rejoin && !leave.remove_children, "request, rejoin: {leave:?}");
+
+        // Within 30 s the next stray poll gets nothing more.
+        assert_eq!(assert_ok!(block_on(parent.service_child_data_request(stray))), ChildPollOutcome::UnknownChild);
+        assert_eq!(parent.indirect.pending_count(ORIGIN), 0);
+        pass_time(&mut parent, STRAY_POLL_LEAVE_INTERVAL_US);
+        assert_eq!(assert_ok!(block_on(parent.service_child_data_request(stray))), ChildPollOutcome::UnknownChild);
+        assert_eq!(parent.indirect.pending_count(ORIGIN), 1, "30 s later, another");
+        assert_eq!(parent.counters().stray_poll_leaves, 2);
+    }
+
+    /// The rate limit remembers the last 8 sources; a poll from another PAN
+    /// or from our own address gets no Leave, and neither does a child.
+    #[test]
+    #[cfg(feature = "router")]
+    fn stray_poll_leaves_are_limited_to_sources_of_our_pan() {
+        use crate::stray_poll::MAX_STRAY_POLLERS;
+        let mut parent = node(DeviceType::Coordinator, ShortAddress::COORDINATOR);
+        for index in 0..=MAX_STRAY_POLLERS {
+            let source = ShortAddress::new(0x5100 + index.truncate::<u16>());
+            let outcome = assert_ok!(block_on(parent.service_child_data_request(MacAddress::Short(PAN, source))));
+            assert_eq!(outcome, ChildPollOutcome::UnknownChild);
+            assert_ok!(block_on(parent.service_child_data_request(MacAddress::Short(PAN, source))));
+            // The mock keeps a few Frame Pending changes only.
+            parent.mac.clear_indirect_pending_history();
+        }
+        assert_eq!(parent.counters().stray_poll_leaves, u32::try_from(MAX_STRAY_POLLERS + 1).unwrap_or(0));
+        // The first source was forgotten for the ninth: it gets another.
+        let first = MacAddress::Short(PAN, ShortAddress::new(0x5100));
+        assert_ok!(block_on(parent.service_child_data_request(first)));
+        assert_eq!(parent.counters().stray_poll_leaves, u32::try_from(MAX_STRAY_POLLERS + 2).unwrap_or(0));
+
+        let foreign = MacAddress::Short(PanId::new(PAN.get() ^ 1), ShortAddress::new(0x5200));
+        assert_eq!(assert_ok!(block_on(parent.service_child_data_request(foreign))), ChildPollOutcome::UnknownChild);
+        assert_eq!(parent.indirect.pending_count(ShortAddress::new(0x5200)), 0, "another PAN's device");
+
+        parent.nib.permit_joining = true;
+        let child = assert_ok!(parent.handle_child_association([0xE5; 8], 0x80));
+        assert_eq!(
+            assert_ok!(block_on(parent.service_child_data_request(MacAddress::Short(PAN, child)))),
+            ChildPollOutcome::NoData,
+            "a child of ours polls as ever"
+        );
+        assert_eq!(parent.indirect.pending_count(child), 0);
+    }
+
     /// `secs` seconds pass for `parent`: its clock moves on and its router
     /// maintenance runs.
     #[cfg(feature = "router")]

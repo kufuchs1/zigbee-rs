@@ -625,6 +625,7 @@ impl<M: MacDriver> NwkLayer<M> {
             self.broadcast_tx.clear();
             self.retries.clear();
             self.route_waits.clear();
+            self.stray_pollers.clear();
         };
         self.pending_pan_id_update = None;
         self.pending_channel_change = None;
@@ -1242,6 +1243,7 @@ impl<M: MacDriver> NwkLayer<M> {
                 self.broadcast_tx.clear();
                 self.retries.clear();
                 self.route_waits.clear();
+                self.stray_pollers.clear();
             };
             self.pending_pan_id_update = None;
             self.pending_channel_change = None;

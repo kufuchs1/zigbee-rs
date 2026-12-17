@@ -84,6 +84,7 @@ pub mod replay_drops;
 #[cfg(feature = "router")] pub mod route_wait;
 pub mod routing;
 pub mod security;
+#[cfg(feature = "router")] pub mod stray_poll;
 
 use core::mem::offset_of;
 use neighbor::Relationship;
@@ -367,6 +368,9 @@ pub struct NwkCounters {
     /// Unicasts that waited for a route discovery and were dropped without
     /// a route (module `route_wait`).
     pub route_wait_failures:    u32,
+    /// NWK Leaves (rejoin) queued for devices that polled this node but are
+    /// no children of it (module `stray_poll`).
+    pub stray_poll_leaves:      u32,
 }
 
 /// Progress counters of the last rejoin attempt, for diagnostics.
@@ -680,6 +684,10 @@ pub struct NwkLayer<M: MacDriver> {
     security: security::Context,
     /// Source route table — stores full relay paths from Route Records.
     source_route_table: routing::SourceRouteTable,
+    /// Devices whose polls as a non-child were answered with a Leave
+    /// ([`stray_poll`]).
+    #[cfg(feature = "router")]
+    stray_pollers: stray_poll::StrayPollers,
     /// Links source route failures reported broken once.
     #[cfg(feature = "adaptive-policy")]
     suspect_links: adaptive::LinkSuspicion,
@@ -1751,6 +1759,8 @@ impl<M: MacDriver> NwkLayer<M> {
             rx_security_stats: NwkRxSecurityStats::default(),
             security: security::Context::new(),
             source_route_table: routing::SourceRouteTable::new(),
+            #[cfg(feature = "router")]
+            stray_pollers: stray_poll::StrayPollers::new(),
             #[cfg(feature = "adaptive-policy")]
             suspect_links: adaptive::LinkSuspicion::new(),
             #[cfg(feature = "green-power")]
@@ -2401,8 +2411,12 @@ impl<M: MacDriver> NwkLayer<M> {
         let MacAddress::Short(pan_id, child) = source else {
             return Ok(ChildPollOutcome::AssociationResponsePoll);
         };
-        if pan_id != self.nib.pan_id || (self.known_child_short(&source).is_none() && !self.indirect.has_pending(child))
-        {
+        if pan_id != self.nib.pan_id {
+            return Ok(ChildPollOutcome::UnknownChild);
+        }
+        if self.known_child_short(&source).is_none() && !self.indirect.has_pending(child) {
+            #[cfg(feature = "router")]
+            let _: bool = self.answer_stray_poll(child);
             return Ok(ChildPollOutcome::UnknownChild);
         }
         // R22 MAC Data Poll keepalive: a poll from a directly-attached
@@ -2993,6 +3007,8 @@ impl<M: MacDriver> NwkLayer<M> {
         // SAFETY: `slot` is valid, aligned storage for `Self` (the caller's
         // contract), so `source_routes` is valid and aligned for writes.
         unsafe { routing::SourceRouteTable::write_empty(source_routes) }
+        #[cfg(feature = "router")]
+        write_field!(stray_pollers, stray_poll::StrayPollers::new());
         #[cfg(feature = "adaptive-policy")]
         write_field!(suspect_links, adaptive::LinkSuspicion::new());
         #[cfg(feature = "green-power")]

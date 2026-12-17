@@ -1312,7 +1312,10 @@ impl<M: MacDriver> NwkLayer<M> {
 
 /// Assemble a NWK command, its identifier followed by its payload, in a
 /// buffer of `N` bytes.
-fn command_frame<const N: usize>(cmd_id: NwkCommandId, cmd_payload: &[u8]) -> Result<heapless::Vec<u8, N>, NwkStatus> {
+pub(crate) fn command_frame<const N: usize>(
+    cmd_id: NwkCommandId,
+    cmd_payload: &[u8],
+) -> Result<heapless::Vec<u8, N>, NwkStatus> {
     let mut command = heapless::Vec::new();
     if command.push(u8::from(cmd_id)).is_err() || command.extend_from_slice(cmd_payload).is_err() {
         return Err(NwkStatus::FrameTooLong);
