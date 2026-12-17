@@ -546,7 +546,9 @@ impl<M: MacDriver> ZdoLayer<M> {
             .endpoints()
             .iter()
             .filter(|descriptor| {
-                descriptor.profile_id == req.profile_id
+                // The wildcard profile 0xFFFF matches the endpoints of
+                // every profile.
+                (req.profile_id == zigbee_aps::PROFILE_WILDCARD || descriptor.profile_id == req.profile_id)
                     && (req.input_clusters.iter().any(|cluster| descriptor.input_clusters.contains(cluster))
                         || req.output_clusters.iter().any(|cluster| descriptor.output_clusters.contains(cluster)))
             })
@@ -2046,6 +2048,42 @@ mod tests {
         assert_eq!(body.get(2..4), Some(short_bytes(LOCAL_SHORT).as_slice()), "response reports this node's address");
         assert_eq!(octet(&body, 4), Some(1), "one matching endpoint");
         assert_eq!(octet(&body, 5), Some(1), "endpoint 1 matched");
+    }
+
+    /// A broadcast `Match_Desc_req` with the wildcard profile 0xFFFF
+    /// matches an endpoint of any profile on its clusters alone.
+    #[test]
+    fn broadcast_match_desc_with_the_wildcard_profile_matches_any_profile() {
+        let mut zdo = test_zdo();
+        let payload = match_desc_payload(0x26, ShortAddress::BROADCAST, zigbee_aps::PROFILE_WILDCARD, 0x0402);
+        handle(&mut zdo, &broadcast(MATCH_DESC_REQ, &payload));
+
+        let (cluster, body) = assert_some!(last_zdp_tx(&zdo), "response frame");
+        assert_eq!(cluster, MATCH_DESC_RSP);
+        assert_eq!(body.get(..2), Some([0x26, code(ZdpStatus::Success)].as_slice()));
+        assert_eq!(octet(&body, 4), Some(1), "one matching endpoint");
+        assert_eq!(octet(&body, 5), Some(1), "endpoint 1 matched");
+    }
+
+    /// The wildcard profile still needs a matching cluster.
+    #[test]
+    fn broadcast_match_desc_with_the_wildcard_profile_still_needs_a_cluster() {
+        let mut zdo = test_zdo();
+        let payload = match_desc_payload(0x27, ShortAddress::BROADCAST, zigbee_aps::PROFILE_WILDCARD, 0x0006);
+        handle(&mut zdo, &broadcast(MATCH_DESC_REQ, &payload));
+
+        assert_eq!(tx_count(&zdo), 0);
+    }
+
+    /// Another profile than the endpoint's matches nothing.
+    #[test]
+    fn unicast_match_desc_for_another_profile_answers_no_match() {
+        let mut zdo = test_zdo();
+        let payload = match_desc_payload(0x28, LOCAL_SHORT, 0xC05E, 0x0402);
+        handle(&mut zdo, &unicast(MATCH_DESC_REQ, &payload));
+
+        let (_, body) = assert_some!(last_zdp_tx(&zdo), "response frame");
+        assert_eq!(body.get(..2), Some([0x28, code(ZdpStatus::NoMatch)].as_slice()));
     }
 
     /// A unicast `Match_Desc_req` this node does not match is answered
