@@ -362,7 +362,9 @@ impl<M: MacDriver> ApsLayer<M> {
             let Some((dst, use_nwk_key, radius, frame)) = self.next_due_fragment() else {
                 break;
             };
-            if let Err(error) = self.nwk.nlde_data_request(dst, radius, &frame, use_nwk_key, true).await {
+            // Every block is acknowledged (its window's APS ACK): it may wait
+            // in the NWK retry queue.
+            if let Err(error) = self.nwk.nlde_data_request_retrying(dst, radius, &frame, use_nwk_key, true).await {
                 // A lost block is recovered by the acknowledgement timer.
                 log::debug!("[APS frag] block to 0x{:04X} not sent: {error:?}", dst.get());
             }
@@ -472,7 +474,7 @@ impl<M: MacDriver> ApsLayer<M> {
             return Err(ApsStatus::SecurityFail);
         };
         if let Err(error) =
-            self.nwk.nlde_data_request(first_dst, first_radius, &first_frame, first_use_nwk_key, true).await
+            self.nwk.nlde_data_request_retrying(first_dst, first_radius, &first_frame, first_use_nwk_key, true).await
         {
             self.drop_fragment_tx();
             return Err(nwk_status_to_aps(error));

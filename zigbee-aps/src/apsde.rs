@@ -56,7 +56,7 @@ use zigbee_crypto::SoftwareAesProvider;
 use zigbee_mac::MacDriver;
 #[cfg(feature = "router")]
 use zigbee_nwk::DeviceType;
-use zigbee_nwk::NwkStatus;
+use zigbee_nwk::{NwkStatus, nlde::DataConfirm as NwkDataConfirm};
 use zigbee_types::{IeeeAddress, ShortAddress};
 
 /// Record the APS security of the data frame being delivered upward
@@ -2659,6 +2659,26 @@ impl<M: MacDriver> ApsLayer<M> {
         result.map(|_aps_counter| ())
     }
 
+    /// Hand an APS data frame to the NWK layer. One that asks for an APS ACK
+    /// learns its outcome end to end (the ACK, or the APS retries): it may
+    /// wait in the NWK retry queue for a next hop that missed it
+    /// ([`zigbee_nwk::NwkLayer::nlde_data_request_retrying`]). One without
+    /// keeps the confirm of its first transmission, which its sender reports
+    /// (a host's `messageSentHandler`).
+    async fn send_data_frame(
+        &mut self,
+        dst: ShortAddress,
+        radius: u8,
+        frame: &[u8],
+        options: ApsTxOptions,
+    ) -> Result<NwkDataConfirm, NwkStatus> {
+        if options.ack_request() {
+            self.nwk.nlde_data_request_retrying(dst, radius, frame, options.use_nwk_key(), true).await
+        } else {
+            self.nwk.nlde_data_request(dst, radius, frame, options.use_nwk_key(), true).await
+        }
+    }
+
     /// Build and send an APSME-TRANSPORT-KEY command frame.
     ///
     /// A router on a distributed-security network uses the product-specific
@@ -2938,7 +2958,7 @@ impl<M: MacDriver> ApsLayer<M> {
         if let Some((alias_addr, alias_seq)) = req.alias_src_addr.zip(req.alias_seq) {
             self.nwk.set_tx_alias(alias_addr, alias_seq);
         }
-        match self.nwk.nlde_data_request(nwk_dst, radius, frame, req.tx_options.use_nwk_key(), true).await {
+        match self.send_data_frame(nwk_dst, radius, frame, req.tx_options).await {
             Ok(_confirm) => {
                 if req.tx_options.ack_request() {
                     let _: Option<usize> = self.register_ack_pending(aps_counter, nwk_dst.get(), frame);
@@ -3083,7 +3103,7 @@ impl<M: MacDriver> ApsLayer<M> {
             return Err(ApsStatus::SecurityFail);
         };
 
-        match self.nwk.nlde_data_request(nwk_dst, radius, &frame, req.tx_options.use_nwk_key(), true).await {
+        match self.send_data_frame(nwk_dst, radius, &frame, req.tx_options).await {
             Ok(_confirm) => {
                 if req.tx_options.ack_request() {
                     // Track the *plaintext* frame: a retry must be secured
@@ -8538,5 +8558,37 @@ mod tests {
         }
         assert_eq!(aps.ack_status(lost_handle), None, "retries exhausted");
         assert_eq!(aps.last_ack_handle(), None);
+    }
+
+    /// With the coordinator NCP's NWK retry queue (`ncp-capacity`), a
+    /// unicast that asks for an APS ACK and whose next hop missed it is
+    /// accepted: it waits for a NWK retransmission and its APS ACK. One
+    /// without an APS ACK keeps the confirm of its first transmission.
+    #[test]
+    #[cfg(feature = "ncp-capacity")]
+    fn an_acknowledged_unicast_waits_for_a_nwk_retransmission() {
+        let mut aps = aps_node(DeviceType::Router, LOCAL_SHORT);
+        aps.nwk_mut().update_neighbor_address(CHILD_SHORT, CHILD_IEEE);
+        let unicast = |ack: bool| DataRequest {
+            dst_addr_mode:  ApsAddressMode::Short,
+            dst_address:    ApsAddress::Short(CHILD_SHORT),
+            dst_endpoint:   0x01,
+            profile_id:     0x0104,
+            cluster_id:     0x0006,
+            src_endpoint:   0x01,
+            payload:        &SECURED_PAYLOAD,
+            tx_options:     ApsTxOptions::new().with_use_nwk_key(true).with_ack_request(ack),
+            radius:         0,
+            alias_src_addr: None,
+            alias_seq:      None,
+        };
+        let free = aps.ack_slots_free();
+
+        aps.nwk_mut().mac_mut().set_tx_failures(1);
+        assert_ok!(block_on(aps.apsde_data_request(&unicast(true))), "accepted");
+        assert_eq!(aps.ack_slots_free(), free.saturating_sub(1), "its APS ACK is waited for");
+
+        aps.nwk_mut().mac_mut().set_tx_failures(1);
+        assert!(block_on(aps.apsde_data_request(&unicast(false))).is_err(), "failed at once");
     }
 }

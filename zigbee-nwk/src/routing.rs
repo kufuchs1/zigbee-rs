@@ -22,8 +22,13 @@ pub const MAX_SOURCE_ROUTES: usize = crate::ncp_capacity_tier(32, 256, 64);
 pub const MAX_SOURCE_ROUTES: usize = 0;
 
 /// Maximum routing table entries.
+///
+/// The coordinator NCP (`ncp-capacity`) keeps 254, as the stock xG24 NCP
+/// does (`SL_ZIGBEE_ROUTE_TABLE_SIZE`): with a host that does not source
+/// route (ZHA's default), every unicast the coordinator originates needs a
+/// route here, one per destination it talks to.
 #[cfg(feature = "router")]
-pub const MAX_ROUTES: usize = 32;
+pub const MAX_ROUTES: usize = crate::ncp_capacity_tier(32, 254, 64);
 
 #[cfg(not(feature = "router"))]
 pub const MAX_ROUTES: usize = 0;
@@ -35,12 +40,28 @@ pub const MAX_ROUTE_DISCOVERIES: usize = 8;
 #[cfg(not(feature = "router"))]
 pub const MAX_ROUTE_DISCOVERIES: usize = 0;
 
-/// Idle time after which an unused normal route is retired.
+/// Idle time after which an unused normal route or source route is retired
+/// ([`ROUTE_IDLE_EXPIRY_SECS`]).
 ///
 /// R22 does not fix a routing-table entry lifetime; ten minutes keeps a route
 /// across a sleepy end device's slowest normal reporting cadence while
 /// letting the table forget destinations that have left or moved.
 pub const ROUTE_EXPIRY_SECS: u16 = 600;
+
+/// The idle expiry of normal routes and source routes, if any.
+///
+/// [`ROUTE_EXPIRY_SECS`] in a router image. The coordinator NCP
+/// (`ncp-capacity`) retires no route for being idle, as `EmberZNet` does
+/// (its route ages only choose the entry a full table gives up): a route
+/// to a device the host talks to a few times a day (a light, a plug, a
+/// valve) is still there for its next command, which otherwise starts with
+/// a network-wide Route Request (and a 20-light scene with 20 of them).
+/// Routes still go when they fail: a next hop that does not acknowledge
+/// (`note_link_failure`), a Network Status, a newer Route Reply or Route
+/// Record, the device leaving; a full table gives up its least recently
+/// used entry ([`Table::update_route`], [`SourceRouteTable::insert`]).
+pub const ROUTE_IDLE_EXPIRY_SECS: Option<u16> =
+    if cfg!(feature = "ncp-capacity") { None } else { Some(ROUTE_EXPIRY_SECS) };
 
 /// Minimum idle time before a full table may displace an `Active` route.
 ///
@@ -547,6 +568,19 @@ impl Table {
         }
     }
 
+    /// Forget every route and route discovery, entry by entry: no
+    /// table-sized temporary (254 routes with `ncp-capacity`) on the stack
+    /// of a leave or reset.
+    #[inline]
+    pub fn clear(&mut self) {
+        for discovery in &mut self.discoveries {
+            *discovery = RouteDiscovery::empty();
+        }
+        for route in &mut self.routes {
+            *route = RouteEntry::empty();
+        }
+    }
+
     /// Clear a one-shot Route Record requirement after successful transmission.
     ///
     /// Low-RAM concentrators have no Route Record table and therefore require
@@ -962,6 +996,35 @@ impl Table {
         };
         Ok(())
     }
+
+    /// Construct an empty table in place, entry by entry, without a
+    /// table-sized temporary on the stack (see
+    /// [`SourceRouteTable::write_empty`]; with `ncp-capacity` the routing
+    /// table holds 254 entries).
+    ///
+    /// # Safety
+    /// `slot` must be valid for writes and properly aligned. Any previous
+    /// value is overwritten without being dropped.
+    #[inline(never)]
+    pub unsafe fn write_empty(slot: *mut Self) {
+        let discovery_storage = field_ptr(slot, offset_of!(Self, discoveries), |table: &Self| &table.discoveries)
+            .cast::<[MaybeUninit<RouteDiscovery>; MAX_ROUTE_DISCOVERIES]>();
+        let route_storage = field_ptr(slot, offset_of!(Self, routes), |table: &Self| &table.routes)
+            .cast::<[MaybeUninit<RouteEntry>; MAX_ROUTES]>();
+        // SAFETY: `slot` is valid, aligned storage for a table (the caller's
+        // contract), so `discovery_storage` is the valid, aligned storage of
+        // its discoveries, which nothing else borrows; `MaybeUninit` entries
+        // may be uninitialized.
+        let discoveries = unsafe { &mut *discovery_storage };
+        for discovery in discoveries {
+            discovery.write(RouteDiscovery::empty());
+        }
+        // SAFETY: as above, for the routes, disjoint from the discoveries.
+        let routes = unsafe { &mut *route_storage };
+        for route in routes {
+            route.write(RouteEntry::empty());
+        }
+    }
 }
 
 impl Default for Table {
@@ -1369,6 +1432,34 @@ mod tests {
     use super::*;
     use alloc::{boxed::Box, format};
     use core::{mem::MaybeUninit, ptr::write_bytes};
+
+    #[test]
+    fn a_routing_table_built_in_place_matches_new() {
+        let fresh = Table::new();
+        let mut storage = Box::new(MaybeUninit::<Table>::uninit());
+        // Poisoned storage: an entry `write_empty` skipped would keep 0xA5.
+        // SAFETY: `storage` holds `size_of::<Table>()` writable bytes.
+        unsafe { write_bytes(storage.as_mut_ptr().cast::<u8>(), 0xA5, size_of::<Table>()) }
+        // SAFETY: `storage` is valid, aligned storage for a table.
+        unsafe { Table::write_empty(storage.as_mut_ptr()) }
+        // SAFETY: `write_empty` initialized both of the table's fields.
+        let table = unsafe { storage.assume_init_ref() };
+        assert_eq!(format!("{:?}", table.routes), format!("{:?}", fresh.routes));
+        assert_eq!(format!("{:?}", table.discoveries), format!("{:?}", fresh.discoveries));
+    }
+
+    #[test]
+    #[cfg(feature = "router")]
+    fn a_cleared_routing_table_matches_new() {
+        let mut table = Table::new();
+        table.update_route(ShortAddress::new(0x1234), ShortAddress::new(0x5678), 3).unwrap_or_default();
+        table.add_discovery(RouteDiscovery { request_id: 7, ..RouteDiscovery::empty() }).unwrap_or_default();
+        assert_eq!(table.len(), 1);
+        table.clear();
+        let fresh = Table::new();
+        assert_eq!(format!("{:?}", table.routes), format!("{:?}", fresh.routes));
+        assert_eq!(format!("{:?}", table.discoveries), format!("{:?}", fresh.discoveries));
+    }
 
     #[test]
     fn a_source_route_table_built_in_place_matches_new() {

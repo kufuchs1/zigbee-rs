@@ -35,6 +35,7 @@ use crate::{
     frames::{EdTimeoutRequest, LinkStatusReport, RouteReply, RouteRequest, SourceRoute},
     neighbor::link_cost_from_lqi,
     nwk_commands::RREQ_RETRY_INTERVAL_US,
+    retry::RetryOrigin,
     routing::{
         self,
         ConcentratorType,
@@ -426,6 +427,16 @@ impl AdmittedFrame {
     /// The neighbour the frame was received from; its NWK source when the
     /// caller cannot name the MAC transmitter.
     const fn previous_hop(&self) -> ShortAddress { self.prev_hop.unwrap_or(self.header.src_addr) }
+}
+
+/// How an NLDE-DATA.request delivers its frame.
+#[derive(Debug, Clone, Copy)]
+struct Delivery {
+    /// The indirect-queue kind of a frame for a sleepy child.
+    kind:     IndirectFrameKind,
+    /// Whether a unicast its next hop did not acknowledge may wait in the
+    /// NWK retry queue ([`crate::retry`]).
+    retrying: bool,
 }
 
 /// What the router path learned about an authenticated frame.
@@ -1236,7 +1247,7 @@ impl<M: MacDriver> NwkLayer<M> {
             // the manager would change PAN ID without telling anyone.
             #[cfg(feature = "router")]
             Some(NwkCommandId::NetworkReport) => {
-                self.queue_pan_id_update_from_report(cmd_payload);
+                self.queue_pan_id_update_from_report(src, cmd_payload);
             },
             // R22 §3.6.1.13.3: adopt the new PAN identifier after
             // nwkNetworkBroadcastDeliveryTime.
@@ -1696,8 +1707,19 @@ impl<M: MacDriver> NwkLayer<M> {
     /// Handle relay failure: retire the broken path and queue the R22 status.
     #[cfg(feature = "router")]
     fn handle_relay_failure(&mut self, header: &NwkHeader, failed_next_hop: ShortAddress, source_routed: bool) {
-        let failed_dest = header.dst_addr;
-        let frame_source = header.src_addr;
+        self.handle_relay_failure_for(header.dst_addr, header.src_addr, failed_next_hop, source_routed);
+    }
+
+    /// [`Self::handle_relay_failure`] for a frame from `frame_source` to
+    /// `failed_dest` (one the retry queue gave up as well).
+    #[cfg(feature = "router")]
+    pub(crate) fn handle_relay_failure_for(
+        &mut self,
+        failed_dest: ShortAddress,
+        frame_source: ShortAddress,
+        failed_next_hop: ShortAddress,
+        source_routed: bool,
+    ) {
         let many_to_one = !source_routed && self.routing.get_entry(failed_dest).is_some_and(|route| route.many_to_one);
         log::warn!("[NWK] Relay failure for dst=0x{:04X}, removing route", failed_dest.get());
 
@@ -2356,6 +2378,12 @@ impl<M: MacDriver> NwkLayer<M> {
     /// no route exists (a route discovery may have been started for the next
     /// frame), a security or framing status when the frame cannot be built,
     /// and [`NwkStatus::RouteError`] when the MAC could not send it.
+    ///
+    /// The confirm is the first transmission's: a unicast its next hop did
+    /// not acknowledge fails at once, as its sender may need to know (a
+    /// host's unicast without an APS ACK). See
+    /// [`Self::nlde_data_request_retrying`] for one that may wait in the
+    /// NWK retry queue.
     #[inline]
     pub async fn nlde_data_request(
         &mut self,
@@ -2365,18 +2393,42 @@ impl<M: MacDriver> NwkLayer<M> {
         security_enable: bool,
         discover_route: bool,
     ) -> Result<DataConfirm, NwkStatus> {
-        self.nlde_data_request_tagged(
-            dst_addr,
-            radius,
-            payload,
-            security_enable,
-            discover_route,
-            IndirectFrameKind::Data,
-        )
+        self.nlde_data_request_tagged(dst_addr, radius, payload, security_enable, discover_route, Delivery {
+            kind:     IndirectFrameKind::Data,
+            retrying: false,
+        })
         .await
     }
 
-    /// NLDE-DATA.request for a frame of the given indirect-queue `kind`.
+    /// [`Self::nlde_data_request`] for a frame whose sender learns its
+    /// outcome end to end (an APS ACK it waits for): a unicast its next hop
+    /// did not acknowledge may wait in the NWK retry queue
+    /// ([`crate::retry`]) and is confirmed as accepted, as a frame queued
+    /// for a sleepy child is. A router image has no retry
+    /// queue: there it is [`Self::nlde_data_request`].
+    ///
+    /// # Errors
+    ///
+    /// See [`nlde_data_request`](Self::nlde_data_request).
+    #[inline]
+    pub async fn nlde_data_request_retrying(
+        &mut self,
+        dst_addr: ShortAddress,
+        radius: u8,
+        payload: &[u8],
+        security_enable: bool,
+        discover_route: bool,
+    ) -> Result<DataConfirm, NwkStatus> {
+        self.nlde_data_request_tagged(dst_addr, radius, payload, security_enable, discover_route, Delivery {
+            kind:     IndirectFrameKind::Data,
+            retrying: true,
+        })
+        .await
+    }
+
+    /// NLDE-DATA.request delivered as `delivery` says: the indirect-queue
+    /// kind of a frame for a sleepy child, and whether a failed unicast may
+    /// wait in the NWK retry queue.
     ///
     /// # Errors
     ///
@@ -2388,14 +2440,19 @@ impl<M: MacDriver> NwkLayer<M> {
         payload: &[u8],
         security_enable: bool,
         discover_route: bool,
-        kind: IndirectFrameKind,
+        delivery: Delivery,
     ) -> Result<DataConfirm, NwkStatus> {
         // Consume the one-shot alias first so it can never leak into a later
-        // frame, whatever path this request takes.
+        // frame, whatever path this request takes. A Green Power alias frame
+        // never waits in the retry queue.
         #[cfg(feature = "green-power")]
         let alias = self.tx_alias.take();
+        #[cfg(feature = "green-power")]
+        let retrying = delivery.retrying && alias.is_none();
+        #[cfg(not(feature = "green-power"))]
+        let retrying = delivery.retrying;
         #[cfg(not(feature = "router"))]
-        let _: IndirectFrameKind = kind;
+        let _: (IndirectFrameKind, bool) = (delivery.kind, retrying);
         self.check_data_request(dst_addr)?;
 
         // A concentrator sends over the path a Route Record established, when
@@ -2489,7 +2546,7 @@ impl<M: MacDriver> NwkLayer<M> {
         // relayed traffic when its final destination is our sleepy child.
         #[cfg(feature = "router")]
         if !has_source_route && next_hop == dst_addr && self.is_sleepy_child(next_hop) {
-            self.enqueue_tagged_indirect_for_child(next_hop, frame, kind)?;
+            self.enqueue_tagged_indirect_for_child(next_hop, frame, delivery.kind)?;
             return Ok(DataConfirm { nsdu_handle: seq, status: NwkStatus::Success });
         }
 
@@ -2501,9 +2558,15 @@ impl<M: MacDriver> NwkLayer<M> {
             total_len,
             frame.get(..8).unwrap_or(frame),
         );
-        // Send via MAC
+        // Send via MAC. A unicast whose sender learns its outcome end to end
+        // may wait in the retry queue.
         #[cfg(feature = "router")]
-        let (mac_result, _) = self.send_hop(dst_addr, next_hop, frame, seq, !has_source_route).await;
+        let parkable = retrying.then_some((&header, payload));
+        #[cfg(feature = "router")]
+        let Some((mac_result, _)) = self.send_hop(dst_addr, next_hop, frame, seq, !has_source_route, parkable).await
+        else {
+            return Ok(DataConfirm { nsdu_handle: seq, status: NwkStatus::Success });
+        };
         #[cfg(not(feature = "router"))]
         let mac_result = {
             let request = self.hop_request(next_hop, frame, seq);
@@ -3353,7 +3416,7 @@ impl<M: MacDriver> NwkLayer<M> {
 
         // ── Source routing: use relay list instead of routing table ──
         if header.source_route.is_some() {
-            return self.relay_frame_source_routed(header, payload, new_radius).await;
+            return self.relay_frame_source_routed(header, payload, new_radius, previous_hop).await;
         }
 
         let is_many_to_one_status = header.frame_control.frame_type() == u8::from(NwkFrameType::Command)
@@ -3441,6 +3504,13 @@ impl<M: MacDriver> NwkLayer<M> {
         let first_request = self.hop_request(next_hop, frame, msdu_handle);
         let first_result = self.mac.mcps_data(first_request).await.map(drop);
 
+        // A frame the next hop did not take waits for a retransmission
+        // (`crate::retry`); a many-to-one failure status keeps its own path.
+        let origin = RetryOrigin::Relay { previous_hop };
+        if !is_many_to_one_status && self.park_for_retry(first_result, &relay_header, payload, next_hop, origin) {
+            return Ok(());
+        }
+
         // A failed link (R22 §3.6.3.7) is penalised, and a routing-table
         // alternative to a failed direct hop is tried before the originator
         // is told that there is no route.
@@ -3490,6 +3560,7 @@ impl<M: MacDriver> NwkLayer<M> {
         header: &NwkHeader,
         payload: &[u8],
         new_radius: u8,
+        previous_hop: ShortAddress,
     ) -> Result<(), NwkStatus> {
         let our_addr = self.nib.network_address;
         let sr = header.source_route.as_ref().ok_or(NwkStatus::InvalidParameter)?;
@@ -3539,8 +3610,12 @@ impl<M: MacDriver> NwkLayer<M> {
                 AddressMode::Short,
                 TxOptions::new().with_ack_tx(true),
             ))
-            .await;
+            .await
+            .map(drop);
 
+        if self.park_for_retry(mac_result, &relay_header, payload, next_hop, RetryOrigin::Relay { previous_hop }) {
+            return Ok(());
+        }
         if mac_result.is_err() {
             self.handle_relay_failure(header, next_hop, true);
             return Err(NwkStatus::RouteError);
@@ -4035,10 +4110,15 @@ impl<M: MacDriver> NwkLayer<M> {
 
     /// Send `frame` to `next_hop`; with `retry`, a `NoAck` is retried once
     /// along the routing-table alternative ([`Self::noack_alternate`]).
+    /// With `parkable` (the frame's NWK header and plaintext payload) a
+    /// failed first transmission may instead wait in the retry queue
+    /// ([`Self::park_for_retry`]), which judges the link once its
+    /// retransmissions failed too.
     ///
     /// The data path awaits only this future while its frame buffer is live,
     /// which keeps that buffer out of the state shared by all its await
-    /// points. Returns the final MAC result and the hop that produced it.
+    /// points. Returns the final MAC result and the hop that produced it,
+    /// `None` for a frame that waits in the retry queue.
     #[cfg(feature = "router")]
     pub(crate) async fn send_hop(
         &mut self,
@@ -4047,9 +4127,15 @@ impl<M: MacDriver> NwkLayer<M> {
         frame: &[u8],
         msdu_handle: u8,
         retry: bool,
-    ) -> (Result<(), MacError>, ShortAddress) {
+        parkable: Option<(&NwkHeader, &[u8])>,
+    ) -> Option<(Result<(), MacError>, ShortAddress)> {
         let first_request = self.hop_request(next_hop, frame, msdu_handle);
         let first_result = self.mac.mcps_data(first_request).await.map(drop);
+        if let Some((header, payload)) = parkable
+            && self.park_for_retry(first_result, header, payload, next_hop, RetryOrigin::Local)
+        {
+            return None;
+        }
         let alternate = if retry { self.noack_alternate(first_result, destination, next_hop) } else { None };
         let (result, used_hop) = match alternate {
             Some(alternate_hop) => {
@@ -4061,7 +4147,7 @@ impl<M: MacDriver> NwkLayer<M> {
         if result.is_ok() {
             self.routing.note_used(destination, used_hop);
         }
-        (result, used_hop)
+        Some((result, used_hop))
     }
 
     /// Queue a protected one-hop key update for an authorized sleepy child.
@@ -4088,8 +4174,8 @@ impl<M: MacDriver> NwkLayer<M> {
         if !self.nib.security_enabled {
             return Err(NwkStatus::NoKey);
         }
-        self.nlde_data_request_tagged(child, 1, payload, true, false, IndirectFrameKind::NetworkKeyUpdate(sequence))
-            .await
+        let delivery = Delivery { kind: IndirectFrameKind::NetworkKeyUpdate(sequence), retrying: false };
+        self.nlde_data_request_tagged(child, 1, payload, true, false, delivery).await
     }
 
     /// Send a one-hop Rejoin Response using exactly the security state of the
@@ -4275,6 +4361,22 @@ impl<M: MacDriver> NwkLayer<M> {
         }
     }
 
+    /// A unicast this device originated to `dst_addr` could not be
+    /// delivered: a source route that failed is dropped, together with the
+    /// routing entry, as is a failed many-to-one route.
+    #[cfg(feature = "router")]
+    pub(crate) fn settle_local_failure(&mut self, dst_addr: ShortAddress, has_source_route: bool) {
+        let many_to_one = self.routing.get_entry(dst_addr).is_some_and(|route| route.many_to_one);
+        if has_source_route {
+            #[cfg(feature = "adaptive-policy")]
+            self.note_route_error();
+            self.source_route_table.remove(dst_addr);
+        }
+        if has_source_route || many_to_one {
+            self.routing.remove(dst_addr);
+        }
+    }
+
     /// Bookkeeping after a locally originated data frame went to the MAC.
     ///
     /// R22 §3.6.5: a router keeps its own broadcast for passive
@@ -4293,15 +4395,7 @@ impl<M: MacDriver> NwkLayer<M> {
                 self.source_route_table.note_used(dst_addr);
             }
         } else {
-            let many_to_one = self.routing.get_entry(dst_addr).is_some_and(|route| route.many_to_one);
-            if has_source_route {
-                #[cfg(feature = "adaptive-policy")]
-                self.note_route_error();
-                self.source_route_table.remove(dst_addr);
-            }
-            if has_source_route || many_to_one {
-                self.routing.remove(dst_addr);
-            }
+            self.settle_local_failure(dst_addr, has_source_route);
         }
     }
 
@@ -4616,12 +4710,14 @@ mod tests {
                 assert_ok!(Vec::from_slice(assert_some!(concentrator.mac.tx_history().last()).payload.as_slice()));
             assert!(assert_some!(NwkHeader::parse(to_relay.as_slice())).0.source_route.is_some());
 
-            // R1 is gone: the relay's transmission fails, it reports back.
-            relay.mac.set_tx_failures(1);
+            // R1 is gone: the relay's transmission and its retransmissions
+            // fail, it reports back.
+            relay.mac.set_tx_failures(failed_sequence());
             assert!(
                 block_on(relay.process_incoming_nwk_frame_from(to_relay.as_slice(), 200, Some(CONCENTRATOR))).is_none(),
                 "a relayed frame is not indicated"
             );
+            exhaust_retries(&mut relay);
             block_on(relay.process_pending_routing());
             let report: Vec<u8, 128> =
                 assert_ok!(Vec::from_slice(assert_some!(relay.mac.tx_history().last()).payload.as_slice()));
@@ -4645,11 +4741,12 @@ mod tests {
             assert_ok!(block_on(concentrator.nlde_data_request(D2, 10, &[0x02], false, false)));
             let to_relay_again: Vec<u8, 128> =
                 assert_ok!(Vec::from_slice(assert_some!(concentrator.mac.tx_history().last()).payload.as_slice()));
-            relay.mac.set_tx_failures(1);
+            relay.mac.set_tx_failures(failed_sequence());
             assert!(
                 block_on(relay.process_incoming_nwk_frame_from(to_relay_again.as_slice(), 200, Some(CONCENTRATOR)))
                     .is_none()
             );
+            exhaust_retries(&mut relay);
             block_on(relay.process_pending_routing());
             let second_report: Vec<u8, 128> =
                 assert_ok!(Vec::from_slice(assert_some!(relay.mac.tx_history().last()).payload.as_slice()));
@@ -4888,6 +4985,176 @@ mod tests {
         }
     }
 
+    /// The NWK retry queue of the coordinator NCP (`crate::retry`).
+    #[cfg(feature = "ncp-capacity")]
+    mod retry_queue {
+        use super::*;
+
+        /// A coordinator that reaches `FAR` through the router `NEXT_HOP`,
+        /// over a NWK-secured network.
+        fn coordinator() -> Option<NwkLayer<mock::Mac>> {
+            let mut nwk = secured_node(DeviceType::Coordinator, CONCENTRATOR, RELAY_IEEE);
+            neighbour_with_cost(&mut nwk, NEXT_HOP, 1);
+            nwk.routing.update_route(FAR, NEXT_HOP, 2).ok()?;
+            Some(nwk)
+        }
+
+        /// Wait out the longest retry delay and run the maintenance pass.
+        fn retry_pass(nwk: &mut NwkLayer<mock::Mac>) {
+            block_on(nwk.mac.delay_micros(RETRY_DELAY_MAX_US));
+            block_on(nwk.process_pending_routing());
+        }
+
+        fn outgoing_cost(nwk: &NwkLayer<mock::Mac>, hop: ShortAddress) -> Option<u8> {
+            nwk.neighbors.find_by_short(hop).map(|neighbor| neighbor.outgoing_cost)
+        }
+
+        /// A unicast its next hop did not acknowledge waits and goes to the
+        /// same hop again, secured afresh, with its NWK sequence number; the
+        /// route and the link stay as they were. Its confirm says accepted.
+        #[test]
+        fn a_missed_unicast_waits_and_is_retransmitted_to_the_same_hop() {
+            let mut nwk = assert_some!(coordinator());
+            nwk.mac.set_tx_failures(1);
+            let confirm = assert_ok!(block_on(nwk.nlde_data_request_retrying(FAR, 5, &[0xAB, 0xCD], true, false)));
+            assert_eq!(confirm.status, NwkStatus::Success);
+            assert_eq!(nwk.retries.len(), 1, "the frame waits");
+            assert!(nwk.mac.tx_history().is_empty(), "nothing was delivered yet");
+            assert_eq!(nwk.routing.next_hop(FAR), Some(NEXT_HOP), "the route stays");
+            assert_eq!(outgoing_cost(&nwk, NEXT_HOP), Some(1), "the link is not judged on one failure");
+            let counter_after_first = nwk.nib.outgoing_frame_counter;
+
+            // Not before the shortest delay.
+            block_on(nwk.process_pending_routing());
+            assert!(nwk.mac.tx_history().is_empty());
+            retry_pass(&mut nwk);
+
+            assert_eq!(nwk.retries.len(), 0);
+            let record = assert_some!(nwk.mac.tx_history().first(), "retransmitted");
+            assert_eq!(tx_short_dst(record), Some(NEXT_HOP));
+            let (header, aux, payload) = assert_some!(decrypt_recorded(record.payload.as_slice()));
+            assert_eq!(header.seq_number, confirm.nsdu_handle, "the frame's own NWK sequence number");
+            assert_eq!(header.dst_addr, FAR);
+            assert_eq!(payload.as_slice(), &[0xAB, 0xCD]);
+            assert!(aux.frame_counter >= counter_after_first, "a fresh frame counter, above the first copy's");
+            assert_eq!(nwk.routing.next_hop(FAR), Some(NEXT_HOP));
+            assert_eq!(outgoing_cost(&nwk, NEXT_HOP), Some(1));
+            assert_eq!(nwk.counters().retry_overflows, 0);
+        }
+
+        /// Only when every retransmission failed too is the link judged:
+        /// the route goes and the link's outgoing cost is cleared, as on the
+        /// first failure before.
+        #[test]
+        fn a_unicast_whose_retransmissions_fail_judges_the_link() {
+            let mut nwk = assert_some!(coordinator());
+            nwk.mac.set_tx_failures(1 + u32::from(NWK_RETRIES));
+            assert_ok!(block_on(nwk.nlde_data_request_retrying(FAR, 5, &[0x01], true, false)));
+            for _ in 1..NWK_RETRIES {
+                retry_pass(&mut nwk);
+                assert_eq!(nwk.retries.len(), 1, "another retransmission is owed");
+                assert_eq!(nwk.routing.next_hop(FAR), Some(NEXT_HOP));
+            }
+            retry_pass(&mut nwk);
+            assert_eq!(nwk.retries.len(), 0, "given up");
+            assert_eq!(nwk.routing.next_hop(FAR), None, "the failed route is removed");
+            assert_eq!(outgoing_cost(&nwk, NEXT_HOP), Some(0), "the link waits for its next Link Status");
+            assert!(nwk.mac.tx_history().is_empty());
+        }
+
+        /// The plain request keeps the confirm of its first transmission:
+        /// the host's unicast without an APS ACK learns its outcome from it.
+        #[test]
+        fn the_plain_request_fails_at_once() {
+            let mut nwk = assert_some!(coordinator());
+            nwk.mac.set_tx_failures(1);
+            assert_eq!(
+                block_on(nwk.nlde_data_request(FAR, 5, &[0x01], true, false)).err(),
+                Some(NwkStatus::RouteError)
+            );
+            assert_eq!(nwk.retries.len(), 0);
+            assert_eq!(nwk.routing.next_hop(FAR), None);
+        }
+
+        /// A unicast the full queue cannot keep fails at once, as before,
+        /// and is counted (`NWK_RETRY_OVERFLOW`).
+        #[test]
+        fn a_full_queue_counts_the_overflow_and_fails_at_once() {
+            let mut nwk = assert_some!(coordinator());
+            for index in 0..MAX_RETRY_QUEUE.truncate::<u16>() {
+                assert_ok!(nwk.routing.update_route(ShortAddress::new(0x5000 + index), NEXT_HOP, 2));
+                nwk.mac.set_tx_failures(1);
+                assert_ok!(block_on(nwk.nlde_data_request_retrying(
+                    ShortAddress::new(0x5000 + index),
+                    5,
+                    &[0x01],
+                    true,
+                    false
+                )));
+            }
+            assert_eq!(nwk.retries.len(), MAX_RETRY_QUEUE);
+            nwk.mac.set_tx_failures(1);
+            assert_eq!(
+                block_on(nwk.nlde_data_request_retrying(FAR, 5, &[0x01], true, false)).err(),
+                Some(NwkStatus::RouteError)
+            );
+            assert_eq!(nwk.counters().retry_overflows, 1);
+            assert_eq!(nwk.routing.next_hop(FAR), None);
+        }
+
+        /// A relayed source-routed unicast waits too; the Network Status
+        /// (source route failure) goes to its originator only once every
+        /// retransmission failed.
+        #[test]
+        fn a_relay_reports_a_source_route_failure_only_after_its_retransmissions() {
+            let mut relay = node(DeviceType::Router, OUR_ADDR);
+            neighbour_with_cost(&mut relay, FAR, 1);
+            relay.mac.set_tx_failures(1 + u32::from(NWK_RETRIES));
+            let mut header = frame(NwkFrameType::Data, CONCENTRATOR, FAR);
+            header.frame_control = header.frame_control.with_source_route(true);
+            let mut relay_list = Vec::new();
+            assert_ok!(relay_list.push(OUR_ADDR));
+            header.source_route = Some(SourceRoute { relay_count: 1, relay_index: 0, relay_list });
+
+            assert_ok!(block_on(relay.relay_frame_source_routed(&header, &[0x02], 4, PEER)), "kept");
+            assert!(relay.pending_route_errors.is_empty());
+            exhaust_retries(&mut relay);
+            assert_eq!(relay.retries.len(), 0);
+            assert_eq!(
+                assert_some!(relay.pending_route_errors.first()).status_code,
+                NetworkStatusCommand::SOURCE_ROUTE_FAILURE
+            );
+        }
+
+        /// A relayed unicast delivered on a retransmission refreshes its
+        /// route and sends no Network Status.
+        #[test]
+        fn a_relay_delivered_on_a_retransmission_keeps_its_route() {
+            let mut relay = node(DeviceType::Router, OUR_ADDR);
+            neighbour_with_cost(&mut relay, NEXT_HOP, 1);
+            assert_ok!(relay.routing.update_route(FAR, NEXT_HOP, 2));
+            relay.routing.age_by(100);
+            relay.mac.set_tx_failures(1);
+            let header = frame(NwkFrameType::Data, ORIGIN, FAR);
+            assert_ok!(block_on(relay.relay_frame(&header, &[0x03], PEER)));
+            retry_pass(&mut relay);
+            assert_eq!(tx_short_dst(assert_some!(relay.mac.tx_history().first())), Some(NEXT_HOP));
+            assert_eq!(assert_some!(relay.routing.get_entry(FAR)).age, 0, "the route carried the frame");
+            assert!(relay.pending_route_errors.is_empty());
+        }
+
+        /// Leaving the network drops the frames waiting for it.
+        #[test]
+        fn leaving_drops_the_waiting_frames() {
+            let mut nwk = assert_some!(coordinator());
+            nwk.mac.set_tx_failures(1);
+            assert_ok!(block_on(nwk.nlde_data_request_retrying(FAR, 5, &[0x01], true, false)));
+            assert_eq!(nwk.retries.len(), 1);
+            assert_ok!(nwk.nlme_reset(false));
+            assert_eq!(nwk.retries.len(), 0);
+        }
+    }
+
     use super::*;
     #[cfg(feature = "router")]
     use crate::frames::{PanIdConflictReport, PanIdUpdate};
@@ -4899,6 +5166,7 @@ mod tests {
         conflict::NETWORK_BROADCAST_DELIVERY_TIME_US,
         frames::{PARENT_INFO_MASK, ed_timeout_enum_to_seconds},
         neighbor::{LINK_STATUS_PERIOD_SECS, MAX_NEIGHBORS, ROUTER_AGE_LIMIT},
+        retry::{MAX_RETRY_QUEUE, NWK_RETRIES, RETRY_DELAY_MAX_US},
         routing::{
             self,
             MAX_BTR,
@@ -5097,6 +5365,25 @@ mod tests {
         let bytes = record.payload.as_slice();
         let (header, consumed) = NwkHeader::parse(bytes)?;
         Some((header, *bytes.get(consumed)?))
+    }
+
+    /// Transmissions after which a failed unicast is final in this build:
+    /// the first, and with the coordinator NCP's retry queue its
+    /// retransmissions (`crate::retry`).
+    #[cfg(feature = "router")]
+    fn failed_sequence() -> u32 { if MAX_RETRY_QUEUE == 0 { 1 } else { u32::from(NWK_RETRIES).saturating_add(1) } }
+
+    /// Run the retry queue's retransmissions until it gave every frame up
+    /// (nothing without a queue).
+    #[cfg(feature = "router")]
+    fn exhaust_retries(nwk: &mut NwkLayer<mock::Mac>) {
+        if MAX_RETRY_QUEUE == 0 {
+            return;
+        }
+        for _ in 0..NWK_RETRIES {
+            block_on(nwk.mac.delay_micros(RETRY_DELAY_MAX_US));
+            block_on(nwk.service_nwk_retries());
+        }
     }
 
     // ── Secured multi-hop helpers ────────────────────────────
@@ -6165,7 +6452,7 @@ mod tests {
     /// retired after `ROUTE_EXPIRY_SECS` so a device that left stops holding
     /// an entry.
     #[test]
-    #[cfg(feature = "router")]
+    #[cfg(all(feature = "router", not(feature = "ncp-capacity")))]
     fn idle_source_routes_expire_while_used_or_rerecorded_ones_stay() {
         use crate::routing::ROUTE_EXPIRY_SECS;
         const RERECORDED: ShortAddress = ShortAddress::new(0x5A5A);
@@ -6198,6 +6485,42 @@ mod tests {
 
         concentrator.tick_router_maintenance(ROUTE_EXPIRY_SECS + 1);
         assert!(concentrator.source_route_table.is_empty());
+    }
+
+    /// The coordinator NCP (`ncp-capacity`) keeps an idle route and an idle
+    /// source route as `EmberZNet` does: a device the host talks to a few
+    /// times a day is still routed without a Route Request. Their ages only
+    /// choose what a full table gives up: the least recently used.
+    #[test]
+    #[cfg(feature = "ncp-capacity")]
+    fn the_coordinator_ncp_keeps_idle_routes_until_a_full_table_needs_room() {
+        let mut coordinator = node(DeviceType::Coordinator, CONCENTRATOR);
+        coordinator.start_concentrator(ConcentratorType::LowRam, 0, 5);
+        neighbour_with_cost(&mut coordinator, NEXT_HOP, 1);
+        assert_ok!(coordinator.routing.update_route(FAR, NEXT_HOP, 2));
+        coordinator.source_route_table.insert(PEER, &[NEXT_HOP]);
+        assert_eq!(routing::ROUTE_IDLE_EXPIRY_SECS, None);
+
+        // Ten hours without a frame.
+        for _ in 0..10_u8 {
+            coordinator.tick_router_maintenance(3_600);
+        }
+        assert_eq!(coordinator.routing.next_hop(FAR), Some(NEXT_HOP), "an idle route stays");
+        assert_eq!(coordinator.source_route_table.lookup(PEER), Some(&[NEXT_HOP][..]), "an idle source route stays");
+        assert_eq!(assert_some!(coordinator.routing.get_entry(FAR)).age, 36_000, "it keeps ageing");
+
+        // The routes used since are kept; the idle one makes room.
+        for index in 1..MAX_ROUTES.truncate::<u16>() {
+            assert_ok!(coordinator.routing.update_route(ShortAddress::new(0x1000 + index), NEXT_HOP, 1));
+        }
+        coordinator.tick_router_maintenance(ROUTE_EVICTION_MIN_AGE_SECS);
+        assert_ok!(coordinator.routing.update_route(BEYOND, NEXT_HOP, 1), "a full table gives up a route");
+        assert_eq!(coordinator.routing.next_hop(FAR), None, "the least recently used one");
+        assert_eq!(coordinator.routing.len(), MAX_ROUTES);
+        for index in 0..routing::MAX_SOURCE_ROUTES.truncate::<u16>() {
+            coordinator.source_route_table.insert(ShortAddress::new(0x3000 + index), &[NEXT_HOP]);
+        }
+        assert_eq!(coordinator.source_route_table.lookup(PEER), None, "the oldest source route made room");
     }
 
     #[test]
@@ -8069,10 +8392,17 @@ mod tests {
         let mut relay = node(DeviceType::Router, OUR_ADDR);
         assert_ok!(relay.routing.update_route_many_to_one(CONCENTRATOR, NEXT_HOP, 2, ConcentratorType::HighRam));
         neighbour_with_cost(&mut relay, PEER, 1);
-        relay.mac.set_tx_failures(1);
+        relay.mac.set_tx_failures(failed_sequence());
         let header = frame(NwkFrameType::Data, ORIGIN, CONCENTRATOR);
 
-        assert_eq!(assert_some!(block_on(relay.relay_frame(&header, &[0xAA], ORIGIN)).err()), NwkStatus::RouteError);
+        let relayed = block_on(relay.relay_frame(&header, &[0xAA], ORIGIN));
+        if MAX_RETRY_QUEUE == 0 {
+            assert_eq!(relayed.err(), Some(NwkStatus::RouteError));
+        } else {
+            assert_ok!(relayed, "kept for a retransmission");
+            assert!(relay.pending_route_errors.is_empty(), "no report before the retransmissions failed");
+        }
+        exhaust_retries(&mut relay);
         assert!(relay.routing.has_failed_many_to_one(CONCENTRATOR));
         assert_eq!(relay.pending_route_errors.len(), 1);
         let pending = assert_some!(relay.pending_route_errors.first());
@@ -8121,7 +8451,7 @@ mod tests {
         let mut relay = node(DeviceType::Router, OUR_ADDR);
         relay.update_neighbor_address(CONCENTRATOR, [0xA5; 8]);
         assert_ok!(relay.routing.update_route(CONCENTRATOR, PEER, 1));
-        relay.mac.set_tx_failures(1);
+        relay.mac.set_tx_failures(failed_sequence());
 
         let mut header = frame(NwkFrameType::Data, CONCENTRATOR, FAR);
         header.frame_control = header.frame_control.with_source_route(true);
@@ -8129,10 +8459,13 @@ mod tests {
         assert_ok!(relay_list.push(OUR_ADDR));
         header.source_route = Some(SourceRoute { relay_count: 1, relay_index: 0, relay_list });
 
-        assert_eq!(
-            assert_some!(block_on(relay.relay_frame_source_routed(&header, &[0x02], 4)).err()),
-            NwkStatus::RouteError
-        );
+        let relayed = block_on(relay.relay_frame_source_routed(&header, &[0x02], 4, PEER));
+        if MAX_RETRY_QUEUE == 0 {
+            assert_eq!(relayed.err(), Some(NwkStatus::RouteError));
+        } else {
+            assert_ok!(relayed, "kept for a retransmission");
+        }
+        exhaust_retries(&mut relay);
         assert_eq!(relay.pending_route_errors.len(), 1);
         assert_eq!(
             assert_some!(relay.pending_route_errors.first()).status_code,
@@ -9083,10 +9416,11 @@ mod tests {
         let mut relay = node(DeviceType::Router, OUR_ADDR);
         neighbour_with_cost(&mut relay, PEER, 2);
         assert_ok!(relay.routing.update_route(PEER, NEXT_HOP, 2));
-        relay.mac.set_tx_failures(1);
+        relay.mac.set_tx_failures(failed_sequence());
 
         let header = frame(NwkFrameType::Data, ORIGIN, PEER);
         assert_ok!(block_on(relay.relay_frame(&header, &[0x01], ORIGIN)), "relayed via the route");
+        exhaust_retries(&mut relay);
         let history = relay.mac.tx_history();
         assert_eq!(history.len(), 1);
         assert_eq!(tx_short_dst(assert_some!(history.first())), Some(NEXT_HOP));
@@ -9357,11 +9691,15 @@ mod tests {
             router.routing.get_entry(CONCENTRATOR).is_some(),
             "nor expired: only the concentrator's next MTOR refreshes it"
         );
-        assert_eq!(router.routing.len(), 1, "every idle normal route expired");
+        if routing::ROUTE_IDLE_EXPIRY_SECS.is_some() {
+            assert_eq!(router.routing.len(), 1, "every idle normal route expired");
+        } else {
+            assert_eq!(router.routing.len(), MAX_ROUTES, "no route expires for being idle");
+        }
     }
 
     #[test]
-    #[cfg(feature = "router")]
+    #[cfg(all(feature = "router", not(feature = "ncp-capacity")))]
     fn idle_routes_expire_while_routes_carrying_traffic_stay() {
         let mut router = node(DeviceType::Router, OUR_ADDR);
         neighbour_with_cost(&mut router, NEXT_HOP, 1);
@@ -10805,7 +11143,7 @@ mod tests {
             assert_ok!(relay_list.push(OUR_ADDR));
             header.source_route = Some(SourceRoute { relay_count: 1, relay_index: 0, relay_list });
 
-            assert_ok!(block_on(relay.relay_frame_source_routed(&header, &[0x01], 4)));
+            assert_ok!(block_on(relay.relay_frame_source_routed(&header, &[0x01], 4, PEER)));
             assert_eq!(assert_some!(relay.routing.get_entry(CONCENTRATOR)).route_record_required, remains_required);
         }
     }

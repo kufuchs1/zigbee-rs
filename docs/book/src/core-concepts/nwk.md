@@ -320,7 +320,8 @@ installed route behaves like a discovered one:
 - a MAC failure toward the parent drops it;
 - a Network Status (no route, link failure) drops it;
 - a Route Reply or a later Update-Device replaces it;
-- it ages out after `ROUTE_EXPIRY_SECS` without traffic.
+- in a router image it ages out after `ROUTE_EXPIRY_SECS` without traffic
+  (the coordinator NCP keeps it, see "The Route Table").
 
 ### Next-hop selection (router builds, R22 §3.6.3.3)
 
@@ -426,7 +427,7 @@ parent".
 
 ```rust,ignore
 pub struct routing::Table {
-    routes: [RouteEntry; MAX_ROUTES],          // 32 entries
+    routes: [RouteEntry; MAX_ROUTES],          // 32; 254 with ncp-capacity (64 compact)
     discoveries: [RouteDiscovery; MAX_ROUTE_DISCOVERIES],  // 8 pending
 }
 ```
@@ -472,16 +473,70 @@ routing.expire_stale(max_age)                     // Drop aged-out routes
 routing.mark_discovery(destination)               // Mark as discovering
 ```
 
-When the route table is full, the oldest entry whose status is not `Active`
-is evicted; if every entry is `Active`, `update_route` fails.
+When the route table is full, a free entry is taken first, then the oldest
+entry whose status is not `Active`, then the least recently used `Active`
+normal route idle for at least `ROUTE_EVICTION_MIN_AGE_SECS`; an `Active`
+many-to-one route is never given up. With nothing to give up,
+`update_route` fails.
 
-A concentrator's source routes (one relay list per destination, learned from
-Route Record) follow the same idle-expiry policy as routes: each maintenance
-pass ages them by elapsed seconds, and one unused for longer than
-`ROUTE_EXPIRY_SECS` (600 s) is retired. Each Route Record from the
-destination and each frame sent successfully along the source route restarts
-the age (`SourceRouteTable::note_used`). A MAC failure on a source-routed
-frame still drops the source route at once.
+Whether an idle route expires is `routing::ROUTE_IDLE_EXPIRY_SECS`:
+
+- **Router images:** `ROUTE_EXPIRY_SECS` (600 s). Each maintenance pass ages
+  routes and a concentrator's source routes (one relay list per destination,
+  learned from Route Record) by elapsed seconds, and one unused for longer is
+  retired. Each acknowledged hop (`Table::note_used`), each Route Record from
+  the destination and each frame sent successfully along a source route
+  (`SourceRouteTable::note_used`) restarts the age.
+- **The coordinator NCP (`ncp-capacity`):** none, as in `EmberZNet`, whose
+  route ages only choose the victim of a full table. A host that does not
+  source route (ZHA's default) needs a route for every unicast it sends, and
+  most devices it talks to are quiet for longer than ten minutes: with the
+  expiry, the next command to a light or a plug started with a network-wide
+  Route Request (a 20-light scene with 20 of them). The ages still run and
+  choose what a full table (254 routes, 256 source routes) gives up.
+
+Either way a route goes when it fails: a next hop that does not acknowledge
+(after the NWK retries, see "NWK retry queue"), a Network Status (no route,
+link or source route failure), a newer Route Reply or Route Record, the
+device leaving. A MAC failure on a source-routed frame drops the source route.
+
+### NWK retry queue (coordinator NCP)
+
+A unicast whose next hop did not acknowledge it after the MAC's own retries
+(`NoAck`), or that found no clear channel, waits in `zigbee_nwk::retry` and
+goes to the same next hop again after a random 50 to 300 ms, twice at most
+(`NWK_RETRIES`). Only when every retransmission failed is the link judged
+(R22 §3.6.3.7 leaves the per-neighbour failure scheme to the implementer):
+the routing-table alternative gets the frame once, the route is removed, the
+link's outgoing cost is cleared until its next Link Status, a relay sends its
+Network Status, and a source route failure counts towards the link suspicion
+of `adaptive-policy`. Before, one burst of interference cost a deleted route,
+a router link ignored for up to 15 s and the next frame's Route Request.
+`EmberZNet` keeps such a queue too (16 frames by default).
+
+- **Size:** `MAX_RETRY_QUEUE`: 16 with `ncp-capacity` (8 compact), none in a
+  router image, which keeps judging a link on its first failed MAC sequence.
+  A frame the full queue cannot keep is handled at once and counted
+  (`NwkCounters::retry_overflows`, `EmberZNet`'s `NWK_RETRY_OVERFLOW`).
+- **What waits:** every unicast this device relays (a source-routed one too;
+  a many-to-one route failure status keeps its own path), and the unicasts it
+  originates through `nlde_data_request_retrying`: APS data that asks for an
+  APS ACK, its fragments and its APS retransmissions, whose outcome the APS
+  ACK reports. Their NWK confirm says "accepted", as for a frame queued for a
+  sleepy child. `nlde_data_request` keeps the confirm of the first
+  transmission: an NCP host's unicast without an APS ACK reports it
+  (`messageSentHandler`), and an APS ACK this device sends stays pending until
+  it went out. Never a broadcast or a frame for a sleepy child.
+- **Security:** each retransmission secures the frame afresh, with a new NWK
+  frame counter and the frame's own NWK sequence number. The next hop keeps one
+  replay floor per sender, which any newer frame of ours it heard in between
+  (a Link Status, a broadcast, another unicast) has raised above the first
+  copy's counter. When only the MAC ACK was lost, the destination gets the
+  frame twice and its APS duplicate rejection drops the copy.
+- **Timing:** the retransmissions run from `process_pending_routing`, like the
+  broadcast schedule, so the receive loop keeps running in between; the whole
+  span stays well inside the 1.5 s an APS sender waits for its ACK. A leave
+  or reset drops the waiting frames.
 
 ## Neighbor Table
 
@@ -599,10 +654,16 @@ the same 16-bit PAN identifier. Both are resolved by NWK commands, in
   child with an unsolicited Rejoin Response.
 * A PAN ID conflict is reported to `nwkManagerAddr` with a Network Report
   (0x09) listing the PAN identifiers seen nearby. The network manager counts
-  the reports (its own detections included) within one minute of the first one
-  counted and acts once they reach `pan_id_conflict_report_threshold` (1 to 63,
-  1 by default: the first report; `NwkLayer::set_pan_id_conflict_report_threshold`,
-  an NCP host's `PAN_ID_CONFLICT_REPORT_THRESHOLD`). It then picks a
+  the distinct reporters (the reports' NWK sources, itself for its own
+  detections) within one minute of the first report counted and acts once
+  they reach `pan_id_conflict_report_threshold` (1 to 63, 1 by default: the
+  first report; `NwkLayer::set_pan_id_conflict_report_threshold`, an NCP
+  host's `PAN_ID_CONFLICT_REPORT_THRESHOLD`). `EmberZNet` counts every
+  report, so one router that keeps reporting (a bug, a corrupt beacon that
+  passed its CRC check) can move the network by itself; here it counts once.
+  A conflict only one router sees still moves the network once that router
+  has reported it three times over at least ten minutes, within an hour of
+  its first report (`PAN_ID_CONFLICT_SINGLE_REPORTER_*`). It then picks a
   replacement that appears in neither that list nor its own neighborhood,
   increments `nwkUpdateId`, and broadcasts a Network Update (0x0A). Every
   router applies the new PAN identifier only after
