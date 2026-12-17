@@ -1,6 +1,9 @@
 //! Values from the GSDK 4.5.0 device header (`efr32mg24a410f1536im48.h`,
 //! `*_S_BASE`): the secure aliases, which the HAL uses throughout.
 
+/// BURAM, the backup RAM's 32 retention registers.
+#[cfg(feature = "efr32mg24")]
+pub const BURAM: u32 = 0x4008_0000;
 /// CMU, the clock management unit (same address on every Series 2 die).
 pub const CMU: u32 = 0x4000_8000;
 /// EMU, the energy management unit (same address on every Series 2 die).

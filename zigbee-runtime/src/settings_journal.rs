@@ -16,6 +16,23 @@
 //! - the newest valid generation wins; generation exhaustion is an error, never
 //!   a silent wraparound.
 //!
+//! # Kinds
+//!
+//! Besides its own record (kind 0, [`SettingsKind::PRIMARY`]) a journal keeps
+//! the newest record of up to [`SETTINGS_KINDS`]` - 1` further kinds, each
+//! loaded and stored apart ([`SettingsStore::load_kind`],
+//! [`SettingsStore::store_kind`]). A record of kind 0 has the layout version
+//! 1 that every image before the kinds wrote and reads; a record of another
+//! kind has the version [`KINDED_RECORD_VERSION`] and its kind in byte 6.
+//! Such an older image therefore skips it as a record of another layout
+//! (never decodes it, never takes it as its own record, never writes over its
+//! slot) and keeps its kind-0 record; at its next change of sector it copies
+//! only that one, and the other kinds are gone once both sectors have been
+//! written by it. This image copies the newest record of every kind when it
+//! changes sector: it reads them first, then erases the other sector and
+//! writes them there before the new record, so a power loss in between
+//! leaves each of them in one sector or the other.
+//!
 //! [`SettingsStore`] abstracts the journal for host tests
 //! ([`RamSettingsStore`]).
 
@@ -28,8 +45,15 @@ pub const SETTINGS_SLOT_SIZE: usize = 64;
 
 /// Marks the start of a record.
 const RECORD_MAGIC: [u8; 4] = *b"ZBST";
-/// Version of the record layout.
+/// Version of the record layout of a kind-0 record.
 const RECORD_VERSION: u8 = 1;
+/// Version of the record layout of a record of another kind, whose kind is
+/// byte [`RECORD_KIND_OFFSET`]; images before the kinds skip it.
+pub const KINDED_RECORD_VERSION: u8 = 2;
+/// Offset of the kind of a [`KINDED_RECORD_VERSION`] record.
+const RECORD_KIND_OFFSET: usize = 6;
+/// The kinds of record a journal keeps: 0 and the others up to it.
+pub const SETTINGS_KINDS: usize = 4;
 /// Offset of the record's little-endian generation.
 const RECORD_GENERATION_OFFSET: usize = 8;
 /// Offset of the payload, zero-padded to [`MAX_SETTINGS_PAYLOAD`].
@@ -43,6 +67,28 @@ const RECORD_COMMIT: [u8; 4] = *b"CMIT";
 
 /// Largest payload of one record.
 pub const MAX_SETTINGS_PAYLOAD: usize = RECORD_CRC_OFFSET - RECORD_PAYLOAD_OFFSET;
+
+/// One kind of record of a journal, kept apart from the others (the
+/// module's documentation, "Kinds").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettingsKind(u8);
+
+impl SettingsKind {
+    /// The journal's own record (layout version 1).
+    pub const PRIMARY: Self = Self(0);
+
+    /// The kind's number, the index of its records.
+    #[inline]
+    #[must_use = "the number is only read"]
+    pub const fn index(self) -> usize { usize::from(self.0) }
+
+    /// The kind `kind`; `None` from [`SETTINGS_KINDS`] on.
+    #[inline]
+    #[must_use = "the kind is only built"]
+    pub const fn new(kind: u8) -> Option<Self> {
+        if usize::from(kind) < SETTINGS_KINDS { Some(Self(kind)) } else { None }
+    }
+}
 
 /// Settings persistence failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,15 +139,23 @@ impl SettingsRecord {
     }
 }
 
-/// Durable storage of one settings record.
+/// Durable storage of one settings record per [`SettingsKind`].
 pub trait SettingsStore {
-    /// The newest stored record, if any.
+    /// The newest stored record of the journal's own kind, if any.
     ///
     /// # Errors
     ///
     /// [`SettingsError::Hardware`] if the storage cannot be read.
     fn load(&mut self) -> Result<Option<SettingsRecord>, SettingsError>;
-    /// Replace the stored record.
+
+    /// The newest stored record of `kind`, if any.
+    ///
+    /// # Errors
+    ///
+    /// [`SettingsError::Hardware`] if the storage cannot be read.
+    fn load_kind(&mut self, kind: SettingsKind) -> Result<Option<SettingsRecord>, SettingsError>;
+
+    /// Replace the stored record of the journal's own kind.
     ///
     /// # Errors
     ///
@@ -109,22 +163,29 @@ pub trait SettingsStore {
     /// verified, [`SettingsError::GenerationExhausted`] if the journal is
     /// full for good.
     fn store(&mut self, record: &SettingsRecord) -> Result<(), SettingsError>;
+
+    /// Replace the stored record of `kind`; the other kinds keep theirs.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::store`].
+    fn store_kind(&mut self, kind: SettingsKind, record: &SettingsRecord) -> Result<(), SettingsError>;
 }
 
 /// RAM-only [`SettingsStore`] for tests and products without flash.
 #[derive(Debug, Default)]
 pub struct RamSettingsStore {
-    /// The stored record.
-    record: Option<SettingsRecord>,
+    /// The stored record of each kind.
+    records: [Option<SettingsRecord>; SETTINGS_KINDS],
     /// Successful stores so far.
-    writes: usize,
+    writes:  usize,
 }
 
 impl RamSettingsStore {
     /// An empty store.
     #[must_use = "the store is only created"]
     #[inline]
-    pub const fn new() -> Self { Self { record: None, writes: 0 } }
+    pub const fn new() -> Self { Self { records: [const { None }; SETTINGS_KINDS], writes: 0 } }
 
     /// Successful [`SettingsStore::store`] calls so far.
     #[must_use = "the count is only queried"]
@@ -134,22 +195,46 @@ impl RamSettingsStore {
 
 impl SettingsStore for RamSettingsStore {
     #[inline]
-    fn load(&mut self) -> Result<Option<SettingsRecord>, SettingsError> { Ok(self.record.clone()) }
+    fn load(&mut self) -> Result<Option<SettingsRecord>, SettingsError> { self.load_kind(SettingsKind::PRIMARY) }
+
+    #[inline]
+    fn load_kind(&mut self, kind: SettingsKind) -> Result<Option<SettingsRecord>, SettingsError> {
+        Ok(self.records.get(kind.index()).cloned().flatten())
+    }
 
     #[inline]
     fn store(&mut self, record: &SettingsRecord) -> Result<(), SettingsError> {
-        self.record = Some(record.clone());
+        self.store_kind(SettingsKind::PRIMARY, record)
+    }
+
+    #[inline]
+    fn store_kind(&mut self, kind: SettingsKind, record: &SettingsRecord) -> Result<(), SettingsError> {
+        *self.records.get_mut(kind.index()).ok_or(SettingsError::Hardware)? = Some(record.clone());
         self.writes = self.writes.saturating_add(1);
         Ok(())
     }
 }
 
+/// Where the newest record of one kind is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Newest {
+    /// Its generation.
+    generation: u32,
+    /// Its slot in the sector.
+    index:      usize,
+    /// Its logical sector.
+    sector:     usize,
+}
+
 /// Atomic two-sector journal of [`SettingsRecord`]s; see the module
 /// documentation for the guarantees.
 pub struct SettingsJournal<S, const SECTOR_SIZE: usize> {
-    /// `(generation, sector)` of the newest committed record, once scanned.
+    /// `(generation, sector)` of the newest committed record of any kind,
+    /// once scanned: records are appended to that sector.
     current: Option<(u32, usize)>,
-    /// `current` reflects the flash.
+    /// The newest record of each kind, once scanned.
+    newest:  [Option<Newest>; SETTINGS_KINDS],
+    /// `current` and `newest` reflect the flash.
     scanned: bool,
     /// Start offsets of the two erase sectors.
     sectors: [u32; 2],
@@ -161,45 +246,83 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SettingsJournal<S, SECTOR_SIZE> {
     /// Slots in one sector.
     const SLOTS_PER_SECTOR: usize = SECTOR_SIZE.div_euclid(SETTINGS_SLOT_SIZE);
 
-    /// Append `record` with the next generation, rolling over to the other
-    /// sector when the current one is full.
-    fn commit(&mut self, record: &SettingsRecord) -> Result<(), SettingsError> {
-        if !self.scanned {
-            self.scan()?;
-        }
-        let (generation, sector, index) = match self.current {
-            Some((newest, sector)) => {
-                let generation = newest.checked_add(1).ok_or(SettingsError::GenerationExhausted)?;
-                if let Some(index) = self.first_erased_slot(sector)? {
-                    (generation, sector, index)
-                } else {
-                    let target = other_sector(sector);
-                    self.erase_sector(target)?;
-                    (generation, target, 0)
-                }
-            },
-            None => {
-                if let Some(index) = self.first_erased_slot(0)? {
-                    (0, 0, index)
-                } else {
-                    self.erase_sector(0)?;
-                    (0, 0, 0)
-                }
-            },
-        };
-        self.write_slot(sector, index, generation, record)?;
+    /// Writes `record` of `kind` as `generation` into slot `index` of
+    /// `sector` and makes it the newest of its kind.
+    fn append(
+        &mut self,
+        kind: SettingsKind,
+        record: &SettingsRecord,
+        generation: u32,
+        sector: usize,
+        index: usize,
+    ) -> Result<(), SettingsError> {
+        self.write_slot(sector, index, generation, kind, record)?;
         self.current = Some((generation, sector));
+        *self.newest.get_mut(kind.index()).ok_or(SettingsError::Hardware)? = Some(Newest { generation, index, sector });
         Ok(())
     }
 
-    /// Generation and payload of a committed, CRC-valid slot.
-    fn decode(slot: &[u8; SETTINGS_SLOT_SIZE]) -> Option<(u32, SettingsRecord)> {
-        if slot[0..4] != RECORD_MAGIC
-            || slot[4] != RECORD_VERSION
-            || slot[RECORD_COMMIT_OFFSET..RECORD_COMMIT_OFFSET + 4] != RECORD_COMMIT
-        {
+    /// Append `record` of `kind` with the next generation, moving to the
+    /// other sector when the current one is full (with the newest record of
+    /// every other kind, the module's documentation, "Kinds").
+    fn commit(&mut self, kind: SettingsKind, record: &SettingsRecord) -> Result<(), SettingsError> {
+        if !self.scanned {
+            let _primary: Option<SettingsRecord> = self.scan()?;
+        }
+        let Some((newest, sector)) = self.current else {
+            let index = if let Some(index) = self.first_erased_slot(0)? {
+                index
+            } else {
+                self.erase_sector(0)?;
+                0
+            };
+            return self.append(kind, record, 0, 0, index);
+        };
+        let generation = newest.checked_add(1).ok_or(SettingsError::GenerationExhausted)?;
+        if let Some(index) = self.first_erased_slot(sector)? {
+            return self.append(kind, record, generation, sector, index);
+        }
+        // The other kinds' newest records, read before the erase (either
+        // sector may hold them).
+        let mut carried: [Option<(SettingsKind, SettingsRecord)>; SETTINGS_KINDS] = [const { None }; SETTINGS_KINDS];
+        for (other, (slot, known)) in (0_u8..).zip(carried.iter_mut().zip(self.newest)) {
+            let Some(other_kind) = SettingsKind::new(other) else { break };
+            if other_kind == kind {
+                continue;
+            }
+            if let Some(Newest { generation: _, index, sector: from }) = known {
+                let mut bytes = [0_u8; SETTINGS_SLOT_SIZE];
+                self.read_slot(from, index, &mut bytes)?;
+                // The scan decoded it; a record that no longer does stays
+                // behind, as it would on a scan.
+                *slot = Self::decode(&bytes).map(|(_, _, carried_record)| (other_kind, carried_record));
+            }
+        }
+        let target = other_sector(sector);
+        self.erase_sector(target)?;
+        self.newest = [None; SETTINGS_KINDS];
+        let mut next = generation;
+        let mut index = 0;
+        for carried_entry in carried.iter().flatten() {
+            let (carried_kind, carried_record) = (carried_entry.0, &carried_entry.1);
+            self.append(carried_kind, carried_record, next, target, index)?;
+            next = next.checked_add(1).ok_or(SettingsError::GenerationExhausted)?;
+            index = index.strict_add(1);
+        }
+        self.append(kind, record, next, target, index)
+    }
+
+    /// Generation, kind and payload of a committed, CRC-valid slot.
+    fn decode(slot: &[u8; SETTINGS_SLOT_SIZE]) -> Option<(u32, SettingsKind, SettingsRecord)> {
+        if slot[0..4] != RECORD_MAGIC || slot[RECORD_COMMIT_OFFSET..RECORD_COMMIT_OFFSET + 4] != RECORD_COMMIT {
             return None;
         }
+        let kind = match slot[4] {
+            RECORD_VERSION => SettingsKind::PRIMARY,
+            // Kind 0 is only ever written with version 1.
+            KINDED_RECORD_VERSION => SettingsKind::new(slot[RECORD_KIND_OFFSET]).filter(|kind| kind.0 != 0)?,
+            _ => return None,
+        };
         let mut crc = [0_u8; 4];
         crc.copy_from_slice(&slot[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4]);
         if !crc32_matches(&slot[..RECORD_CRC_OFFSET], u32::from_le_bytes(crc)) {
@@ -210,7 +333,7 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SettingsJournal<S, SECTOR_SIZE> {
         let record = SettingsRecord::new(payload).ok()?;
         let mut generation = [0_u8; 4];
         generation.copy_from_slice(&slot[RECORD_GENERATION_OFFSET..RECORD_GENERATION_OFFSET + 4]);
-        Some((u32::from_le_bytes(generation), record))
+        Some((u32::from_le_bytes(generation), kind, record))
     }
 
     /// Erase the logical `sector`.
@@ -267,8 +390,18 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SettingsJournal<S, SECTOR_SIZE> {
         const {
             assert!(SECTOR_SIZE >= SETTINGS_SLOT_SIZE, "a sector holds at least one slot");
             assert!(SECTOR_SIZE.is_multiple_of(SETTINGS_SLOT_SIZE), "a sector holds whole slots");
+            assert!(
+                SECTOR_SIZE >= SETTINGS_KINDS.strict_mul(SETTINGS_SLOT_SIZE),
+                "a sector holds the newest record of every kind"
+            );
         }
-        Self { current: None, scanned: false, sectors: [first_sector, second_sector], storage }
+        Self {
+            current: None,
+            newest: [None; SETTINGS_KINDS],
+            scanned: false,
+            sectors: [first_sector, second_sector],
+            storage,
+        }
     }
 
     /// Read `slot` of the logical `sector` into `record`.
@@ -282,27 +415,52 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SettingsJournal<S, SECTOR_SIZE> {
         self.storage.read(address, record).or(Err(SettingsError::Hardware))
     }
 
-    /// Newest valid record; equal generations prefer scan order.
+    /// Newest valid record of kind 0, after finding the newest of every
+    /// kind; equal generations prefer scan order.
     fn scan(&mut self) -> Result<Option<SettingsRecord>, SettingsError> {
         if !self.geometry_ok() {
             return Err(SettingsError::Hardware);
         }
         let mut slot = [0_u8; SETTINGS_SLOT_SIZE];
-        let mut best: Option<(u32, usize, SettingsRecord)> = None;
+        let mut primary: Option<SettingsRecord> = None;
+        let mut newest = [None; SETTINGS_KINDS];
+        let mut current: Option<(u32, usize)> = None;
         for sector in 0..2 {
             for index in 0..Self::SLOTS_PER_SECTOR {
                 self.read_slot(sector, index, &mut slot)?;
-                let Some((generation, record)) = Self::decode(&slot) else {
+                let Some((generation, kind, record)) = Self::decode(&slot) else {
                     continue;
                 };
-                if best.as_ref().is_none_or(|&(newest, _, _)| generation > newest) {
-                    best = Some((generation, sector, record));
+                if current.is_none_or(|(overall, _)| generation > overall) {
+                    current = Some((generation, sector));
+                }
+                let Some(entry) = newest.get_mut(kind.index()) else { continue };
+                if entry.is_none_or(|known: Newest| generation > known.generation) {
+                    *entry = Some(Newest { generation, index, sector });
+                    if kind == SettingsKind::PRIMARY {
+                        primary = Some(record);
+                    }
                 }
             }
         }
-        self.current = best.as_ref().map(|&(generation, sector, _)| (generation, sector));
+        self.current = current;
+        self.newest = newest;
         self.scanned = true;
-        Ok(best.map(|(_, _, record)| record))
+        Ok(primary)
+    }
+
+    /// The newest record of `kind` (kind 0 by [`Self::scan`]).
+    fn scan_kind(&mut self, kind: SettingsKind) -> Result<Option<SettingsRecord>, SettingsError> {
+        let primary = self.scan()?;
+        if kind == SettingsKind::PRIMARY {
+            return Ok(primary);
+        }
+        let Some(Newest { generation: _, index, sector }) = self.newest.get(kind.index()).copied().flatten() else {
+            return Ok(None);
+        };
+        let mut slot = [0_u8; SETTINGS_SLOT_SIZE];
+        self.read_slot(sector, index, &mut slot)?;
+        Ok(Self::decode(&slot).map(|(_, _, record)| record))
     }
 
     /// Start address of the logical `sector`.
@@ -316,20 +474,22 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SettingsJournal<S, SECTOR_SIZE> {
         offset_address(self.sector_start(sector)?, offset)
     }
 
-    /// Commit `record` as `generation` into slot `index` of the logical
-    /// `sector` and verify it by read-back.
+    /// Commit `record` of `kind` as `generation` into slot `index` of the
+    /// logical `sector` and verify it by read-back.
     fn write_slot(
         &mut self,
         sector: usize,
         index: usize,
         generation: u32,
+        kind: SettingsKind,
         record: &SettingsRecord,
     ) -> Result<(), SettingsError> {
         let mut slot = [0xFF_u8; SETTINGS_SLOT_SIZE];
         slot[0..4].copy_from_slice(&RECORD_MAGIC);
-        slot[4] = RECORD_VERSION;
+        slot[4] = if kind == SettingsKind::PRIMARY { RECORD_VERSION } else { KINDED_RECORD_VERSION };
         slot[5] = record.len;
         slot[6..8].fill(0);
+        slot[RECORD_KIND_OFFSET] = kind.0;
         slot[RECORD_GENERATION_OFFSET..RECORD_GENERATION_OFFSET + 4].copy_from_slice(&generation.to_le_bytes());
         // The record's bytes past its length are zero.
         slot[RECORD_PAYLOAD_OFFSET..RECORD_CRC_OFFSET].copy_from_slice(&record.bytes);
@@ -357,11 +517,21 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SettingsJournal<S, SECTOR_SIZE> {
 
 impl<S: NorFlash, const SECTOR_SIZE: usize> SettingsStore for SettingsJournal<S, SECTOR_SIZE> {
     #[inline]
-    fn load(&mut self) -> Result<Option<SettingsRecord>, SettingsError> { self.scan() }
+    fn load(&mut self) -> Result<Option<SettingsRecord>, SettingsError> { self.load_kind(SettingsKind::PRIMARY) }
+
+    #[inline]
+    fn load_kind(&mut self, kind: SettingsKind) -> Result<Option<SettingsRecord>, SettingsError> {
+        self.scan_kind(kind)
+    }
 
     #[inline]
     fn store(&mut self, record: &SettingsRecord) -> Result<(), SettingsError> {
-        let result = self.commit(record);
+        self.store_kind(SettingsKind::PRIMARY, record)
+    }
+
+    #[inline]
+    fn store_kind(&mut self, kind: SettingsKind, record: &SettingsRecord) -> Result<(), SettingsError> {
+        let result = self.commit(kind, record);
         if result.is_err() {
             // Rescan before the next attempt instead of trusting the cache.
             self.scanned = false;
@@ -383,6 +553,7 @@ const fn other_sector(sector: usize) -> usize { if sector == 0 { 1 } else { 0 } 
 mod tests {
     use super::*;
     use embedded_storage::nor_flash::{ErrorType, NorFlashError, NorFlashErrorKind, ReadNorFlash};
+    use heapless::Vec;
 
     /// Bytes per erase sector of the mock flash.
     const SECTOR: usize = 512;
@@ -616,6 +787,152 @@ mod tests {
         assert_eq!(unmarked.store(&record(1)), Ok(()));
         assert_eq!(unmarked.store(&record(2)), Ok(()));
         assert_eq!(with_engine(&WRONG_ON_MARKED, || unmarked.load()), Ok(Ok(Some(record(2)))));
+    }
+
+    /// Kind `n`.
+    const fn kind(n: u8) -> SettingsKind { SettingsKind(n) }
+
+    #[test]
+    fn each_kind_keeps_its_own_newest_record() {
+        assert_eq!(SettingsKind::new(assert_ok!(u8::try_from(SETTINGS_KINDS))), None);
+        let mut j = journal(MockFlash::new());
+        assert_eq!(j.load_kind(kind(1)), Ok(None));
+        assert_eq!(j.store(&record(1)), Ok(()));
+        assert_eq!(j.store_kind(kind(1), &record(0x41)), Ok(()));
+        assert_eq!(j.store_kind(kind(3), &record(0x43)), Ok(()));
+        assert_eq!(j.store_kind(kind(1), &record(0x51)), Ok(()));
+        assert_eq!(j.load(), Ok(Some(record(1))), "the other kinds are not the journal's own record");
+        assert_eq!(j.load_kind(kind(1)), Ok(Some(record(0x51))));
+        assert_eq!(j.load_kind(kind(2)), Ok(None));
+        let mut reopened = journal(j.into_storage());
+        assert_eq!(reopened.load_kind(kind(3)), Ok(Some(record(0x43))));
+        assert_eq!(reopened.load_kind(kind(1)), Ok(Some(record(0x51))));
+        assert_eq!(reopened.load(), Ok(Some(record(1))));
+    }
+
+    /// A record of kind 0 keeps the layout of the images before the kinds
+    /// (version 1, bytes 6 and 7 zero); another kind has version 2, which
+    /// those images skip, and its kind in byte 6.
+    #[test]
+    fn only_records_of_other_kinds_carry_the_new_version() {
+        let mut j = journal(MockFlash::new());
+        assert_eq!(j.store(&record(1)), Ok(()));
+        assert_eq!(j.store_kind(kind(2), &record(2)), Ok(()));
+        let flash = j.into_storage();
+        assert_eq!((flash.data[4], flash.data[6], flash.data[7]), (RECORD_VERSION, 0, 0));
+        let mut second = [0_u8; SETTINGS_SLOT_SIZE];
+        second.copy_from_slice(&flash.data[SETTINGS_SLOT_SIZE..2 * SETTINGS_SLOT_SIZE]);
+        assert_eq!((second[4], second[6], second[7]), (KINDED_RECORD_VERSION, 2, 0));
+        // A version-2 slot naming kind 0, or a kind past the last, is no
+        // record of this journal either.
+        for (kind_byte, readable) in [(0, false), (1, true), (assert_ok!(u8::try_from(SETTINGS_KINDS)), false)] {
+            let mut slot = second;
+            slot[RECORD_KIND_OFFSET] = kind_byte;
+            let crc = crc32_checked(&slot[..RECORD_CRC_OFFSET]);
+            slot[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
+            assert_eq!(Journal::decode(&slot).is_some(), readable, "kind byte {kind_byte}");
+        }
+    }
+
+    /// An image before the kinds reads the slots as they lie: it skips every
+    /// slot whose version is not 1 and appends after the last written slot.
+    /// Its kind-0 records and this journal's other kinds then live side by
+    /// side, each read by its own reader.
+    #[test]
+    fn records_an_older_image_appends_after_other_kinds_are_read() {
+        let mut j = journal(MockFlash::new());
+        assert_eq!(j.store(&record(1)), Ok(()));
+        assert_eq!(j.store_kind(kind(1), &record(0x41)), Ok(()));
+        let mut flash = j.into_storage();
+        // The older image's commit: its newest record is generation 0, so it
+        // writes generation 1 into the first erased slot (2), the same
+        // generation as the kind-1 record.
+        let mut slot = [0_u8; SETTINGS_SLOT_SIZE];
+        slot.copy_from_slice(&flash.data[..SETTINGS_SLOT_SIZE]);
+        slot[RECORD_PAYLOAD_OFFSET] = 7;
+        slot[RECORD_GENERATION_OFFSET] = 1;
+        let crc = crc32_checked(&slot[..RECORD_CRC_OFFSET]);
+        slot[RECORD_CRC_OFFSET..RECORD_CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
+        flash.data[2 * SETTINGS_SLOT_SIZE..3 * SETTINGS_SLOT_SIZE].copy_from_slice(&slot);
+        let mut reopened = journal(flash);
+        assert_eq!(
+            reopened.load().map(|loaded| loaded.map(|found| found.as_slice().first().copied())),
+            Ok(Some(Some(7)))
+        );
+        assert_eq!(reopened.load_kind(kind(1)), Ok(Some(record(0x41))));
+        // This journal goes on above both generations.
+        assert_eq!(reopened.store(&record(9)), Ok(()));
+        assert_eq!(reopened.load(), Ok(Some(record(9))));
+        assert_eq!(reopened.load_kind(kind(1)), Ok(Some(record(0x41))));
+    }
+
+    #[test]
+    fn a_change_of_sector_keeps_the_newest_record_of_every_kind() {
+        let mut j = journal(MockFlash::new());
+        assert_eq!(j.store_kind(kind(1), &record(0x41)), Ok(()));
+        assert_eq!(j.store_kind(kind(3), &record(0x43)), Ok(()));
+        // Three changes of sector by kind-0 records, then by kind-3 records.
+        let count = assert_ok!(u8::try_from(3 * SLOTS));
+        for n in 0..count {
+            assert_eq!(j.store(&record(n)), Ok(()));
+        }
+        for n in 0..count {
+            assert_eq!(j.store_kind(kind(3), &record(n ^ 0x80)), Ok(()));
+        }
+        let last = assert_some!(count.checked_sub(1));
+        assert_eq!(j.load(), Ok(Some(record(last))));
+        assert_eq!(j.load_kind(kind(1)), Ok(Some(record(0x41))));
+        assert_eq!(j.load_kind(kind(3)), Ok(Some(record(last ^ 0x80))));
+        let mut reopened = journal(j.into_storage());
+        assert_eq!(reopened.load(), Ok(Some(record(last))));
+        assert_eq!(reopened.load_kind(kind(1)), Ok(Some(record(0x41))));
+        assert_eq!(reopened.load_kind(kind(3)), Ok(Some(record(last ^ 0x80))));
+    }
+
+    /// A power loss at every program step of a change of sector leaves each
+    /// kind's newest record (or the new one) readable, and the next change
+    /// of sector still carries all of them.
+    #[test]
+    fn a_change_of_sector_cut_at_any_step_loses_no_kind() {
+        // Fill sector 0: kind 1, kind 2, then kind-0 records.
+        let filled = || {
+            let mut j = journal(MockFlash::new());
+            let stored = [j.store_kind(kind(1), &record(0x41)), j.store_kind(kind(2), &record(0x42))];
+            let records: Vec<_, SLOTS> = (2_u8..).take(SLOTS - 2).map(|n| j.store(&record(n))).collect();
+            assert!(stored.iter().chain(&records).all(Result::is_ok));
+            j.into_storage()
+        };
+        let last = assert_ok!(u8::try_from(SLOTS - 1));
+        // Two carried records and the new one, two program steps each.
+        for programs in 0..6 {
+            let mut cut_flash = filled();
+            cut_flash.programs_left = Some(programs);
+            let mut failing = journal(cut_flash);
+            assert_eq!(failing.store(&record(0xEE)), Err(SettingsError::Hardware), "cut after {programs}");
+            let mut flash = failing.into_storage();
+            flash.programs_left = None;
+            let mut reopened = journal(flash);
+            assert_eq!(reopened.load(), Ok(Some(record(last))), "cut after {programs}");
+            assert_eq!(reopened.load_kind(kind(1)), Ok(Some(record(0x41))), "cut after {programs}");
+            assert_eq!(reopened.load_kind(kind(2)), Ok(Some(record(0x42))), "cut after {programs}");
+            // Two more changes of sector keep everything.
+            for n in (0_u8..).take(2 * SLOTS) {
+                assert_eq!(reopened.store(&record(n)), Ok(()));
+            }
+            assert_eq!(reopened.load_kind(kind(1)), Ok(Some(record(0x41))), "cut after {programs}");
+            assert_eq!(reopened.load_kind(kind(2)), Ok(Some(record(0x42))), "cut after {programs}");
+        }
+    }
+
+    #[test]
+    fn the_ram_store_keeps_each_kind() {
+        let mut store = RamSettingsStore::new();
+        assert_eq!(store.store(&record(1)), Ok(()));
+        assert_eq!(store.store_kind(kind(2), &record(2)), Ok(()));
+        assert_eq!(store.load(), Ok(Some(record(1))));
+        assert_eq!(store.load_kind(kind(2)), Ok(Some(record(2))));
+        assert_eq!(store.load_kind(kind(1)), Ok(None));
+        assert_eq!(store.writes(), 2);
     }
 
     #[test]
