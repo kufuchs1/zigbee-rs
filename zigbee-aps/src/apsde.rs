@@ -700,7 +700,9 @@ impl ReplayDeferral {
     /// Whether a frame that `origin` verified and that decrypted to
     /// `plaintext` is checked against, and advances, the replay floor of
     /// `origin`: every frame except an Update-Device command under the
-    /// preconfigured global key.
+    /// preconfigured global key, which is checked against and advances its
+    /// sender's own floor instead
+    /// ([`crate::security::ApsReplayOrigin::PreconfiguredGlobalReport`]).
     ///
     /// That key has one floor for every sender (finding F15), and a router
     /// without a key pair of its own (a legacy router of a network this Trust
@@ -709,12 +711,12 @@ impl ReplayDeferral {
     /// one with the highest APS frame counter would get its reports through;
     /// the others' would be dropped as replays, durably, and one frame with a
     /// counter near the top, from anyone holding the network key, would shut
-    /// every legacy router out for good. The global key proves nothing beyond
-    /// the network key (anyone holding it can forge such a report with any
-    /// counter), so the shared floor protects nothing here; a verbatim replay
-    /// of a captured report is still dropped by the durable NWK replay floor
-    /// of the hop that secured it. Every other command and every data frame
-    /// under the global key keeps the shared floor.
+    /// every legacy router out for good. A floor per sender keeps each
+    /// router's reports apart. It is durable like every APS floor: incoming
+    /// NWK floors are RAM-only, so after a reboot the first frame of a hop
+    /// passes the NWK check whatever its counter, and only this floor still
+    /// drops a captured report replayed in that window. Every other command
+    /// and every data frame under the global key keeps the shared floor.
     fn shares_global_floor(self, origin: ApsKeyOrigin, plaintext: &[u8]) -> bool {
         !(matches!(self, Self::Command { application_key: _, network_key: _ })
             && origin == ApsKeyOrigin::PreconfiguredGlobal
@@ -3510,24 +3512,24 @@ where
         return None;
     };
     // An Update-Device under the preconfigured global key keeps out of the
-    // one floor every user of that key shares: see
-    // [`ReplayDeferral::shares_global_floor`].
-    let shared_floor = deferral.shares_global_floor(accepted.origin, decrypted_buf.payload());
-    let replay_duplicate = accepted.replay_duplicate && shared_floor;
+    // one floor every user of that key shares and is held to its sender's
+    // own floor instead: see [`ReplayDeferral::shares_global_floor`].
+    let (replay, replay_duplicate) = if deferral.shares_global_floor(accepted.origin, decrypted_buf.payload()) {
+        (accepted.replay, accepted.replay_duplicate)
+    } else {
+        let report = accepted.replay.as_global_key_report()?;
+        (report, !security.check_replay_counter(&report))
+    };
     if replay_duplicate {
         log::warn!("[APS] Replay detected: frame counter {} from src", sec_hdr.frame_counter);
     }
-    let deferred = if shared_floor {
-        deferral.deferred_replays(accepted.replay, replay_duplicate, decrypted_buf.payload())
-    } else {
-        DeferredReplays::default()
-    };
-    if shared_floor && !replay_duplicate && deferred.is_empty() {
-        if !replay_commit(accepted.replay) {
+    let deferred = deferral.deferred_replays(replay, replay_duplicate, decrypted_buf.payload());
+    if !replay_duplicate && deferred.is_empty() {
+        if !replay_commit(replay) {
             log::error!("[APS] Durable replay-counter commit failed");
             return None;
         }
-        security.commit_replay_counter(accepted.replay);
+        security.commit_replay_counter(replay);
     }
 
     Some(ApsDecryptOutcome {
@@ -3996,6 +3998,8 @@ fn write_parts<'buf>(buf: &'buf mut [u8], parts: &[&[u8]]) -> Option<&'buf [u8]>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "router")]
+    use crate::security::ApsReplayOrigin;
     #[cfg(feature = "global-aps-counter")]
     use crate::security::GlobalApsCounter;
     use crate::security::{DISTRIBUTED_SECURITY_TEST_LINK_KEY, derive_key_load_key, derive_key_transport_key};
@@ -4047,6 +4051,13 @@ mod tests {
     const SECURED_PAYLOAD: [u8; 5] = [0x01, 0x02, 0x03, 0x04, 0x05];
     #[cfg(feature = "router")]
     const PEER_SHORT: ShortAddress = ShortAddress::new(0x3333);
+    /// The legacy router with the higher APS frame counter in the
+    /// Update-Device tests; [`LOW_ROUTER`] is the one with the lower.
+    #[cfg(feature = "router")]
+    const HIGH_ROUTER: (IeeeAddress, u16) = ([0x45; 8], 0x4456);
+    /// [`UPDATE_ORIGINATOR`] at its short address.
+    #[cfg(feature = "router")]
+    const LOW_ROUTER: (IeeeAddress, u16) = (UPDATE_ORIGINATOR, 0x4455);
 
     /// The status values of Zigbee R22 Table 2-27, and the NWK route
     /// statuses an APSDE-DATA.confirm passes through (R22 2.2.4.1.2).
@@ -5862,111 +5873,186 @@ mod tests {
         assert!(hashed.security().ezsp_hashed_link_key_root().is_none());
     }
 
+    /// An Update-Device of [`CHILD_IEEE`] with `status`.
+    #[cfg(feature = "router")]
+    fn legacy_update_command(status: ApsUpdateDeviceStatus) -> [u8; 12] {
+        let mut command = [0_u8; 12];
+        command[0] = u8::from(ApsCommandId::UpdateDevice);
+        command[1..9].copy_from_slice(&CHILD_IEEE);
+        command[9..11].copy_from_slice(&CHILD_SHORT.get().to_le_bytes());
+        command[11] = u8::from(status);
+        command
+    }
+
+    /// `command` from `source` under the default global key with
+    /// `frame_counter`, as a legacy router sends it.
+    #[cfg(feature = "router")]
+    fn legacy_global_frame(
+        aps: &ApsLayer<mock::Mac>,
+        source: IeeeAddress,
+        command: &[u8],
+        frame_counter: u32,
+    ) -> Option<heapless::Vec<u8, 80>> {
+        let global = *aps.security().default_tc_link_key();
+        let mut frame = [0_u8; 80];
+        let written = build_tc_secured_command_frame(
+            aps.security(),
+            &SecuredCommand {
+                ack_request: false,
+                aps_counter: 3,
+                command,
+                frame_counter,
+                key_identifier: KEY_ID_DATA_KEY,
+                link_key: &global,
+                src_ieee: source,
+            },
+            &mut frame,
+        );
+        let bytes = frame.get(..written?)?;
+        heapless::Vec::from_slice(bytes).ok()
+    }
+
+    /// The security indication of `frame` from `source` at `short`, handled
+    /// as the runtime does: the floor it defers is pushed onto `journal` (the
+    /// security journal) and then committed. Returns `None` for a frame
+    /// dropped; floors committed before dispatch count in `durable`.
+    #[cfg(feature = "router")]
+    fn legacy_receive(
+        aps: &mut ApsLayer<mock::Mac>,
+        (source, short): (IeeeAddress, u16),
+        frame: &[u8],
+        journal: &mut heapless::Vec<ApsReplayCounter, 8>,
+        durable: &mut usize,
+    ) -> Option<apsme::SecurityIndication> {
+        let mut scratch = ApsFrameBuffer::new();
+        let mut commit = |_replay: ApsReplayCounter| {
+            *durable = durable.saturating_add(1);
+            true
+        };
+        aps.process_incoming_aps_frame_with_replay_commit(
+            IncomingNwkFrame::new(
+                frame,
+                ShortAddress::new(short),
+                ShortAddress::COORDINATOR,
+                200,
+                IncomingNwkSecurity::new(true, Some(source)),
+            ),
+            &mut scratch,
+            &mut commit,
+        );
+        let indication = aps.take_pending_security_indication();
+        if let Some(replay) = aps.pending_security_indication_replay() {
+            assert!(journal.push(replay).is_ok(), "room for {replay:?}");
+        }
+        aps.complete_security_indication_persistence();
+        indication
+    }
+
     /// Legacy routers of a network this Trust Center took over report under
     /// the preconfigured global key without a key pair of their own. Their
     /// Update-Devices keep out of the one replay floor that key has for every
-    /// sender: a router with a lower APS frame counter than another is still
-    /// heard (and nothing is committed durably for them), while every other
-    /// command under the global key keeps the shared floor.
+    /// sender and are held to a floor of their sender's own: a router with a
+    /// lower APS frame counter than another is still heard, while every
+    /// other command under the global key keeps the shared floor.
     #[test]
     #[cfg(feature = "router")]
-    fn update_devices_of_legacy_routers_share_no_global_key_replay_floor() {
-        use core::cell::Cell;
-
-        const HIGH_ROUTER: IeeeAddress = [0x45; 8];
-        let update_command = |status: ApsUpdateDeviceStatus| {
-            let mut command = [0_u8; 12];
-            command[0] = u8::from(ApsCommandId::UpdateDevice);
-            command[1..9].copy_from_slice(&CHILD_IEEE);
-            command[9..11].copy_from_slice(&CHILD_SHORT.get().to_le_bytes());
-            command[11] = u8::from(status);
-            command
-        };
-        let secured = |aps: &ApsLayer<mock::Mac>, source: IeeeAddress, command: &[u8], frame_counter: u32| {
-            let global = *aps.security().default_tc_link_key();
-            let mut frame = [0_u8; 80];
-            let written = build_tc_secured_command_frame(
-                aps.security(),
-                &SecuredCommand {
-                    ack_request: false,
-                    aps_counter: 3,
-                    command,
-                    frame_counter,
-                    key_identifier: KEY_ID_DATA_KEY,
-                    link_key: &global,
-                    src_ieee: source,
-                },
-                &mut frame,
-            );
-            written.and_then(|len| frame.get(..len)).map(<[u8]>::to_vec)
-        };
-        let durable = Cell::new(0_usize);
-        let receive = |aps: &mut ApsLayer<mock::Mac>, source: IeeeAddress, short: u16, frame: &[u8]| {
-            let mut scratch = ApsFrameBuffer::new();
-            let mut commit = |_replay: ApsReplayCounter| {
-                durable.set(durable.get().saturating_add(1));
-                true
-            };
-            aps.process_incoming_aps_frame_with_replay_commit(
-                IncomingNwkFrame::new(
-                    frame,
-                    ShortAddress::new(short),
-                    ShortAddress::COORDINATOR,
-                    200,
-                    IncomingNwkSecurity::new(true, Some(source)),
-                ),
-                &mut scratch,
-                &mut commit,
-            );
-            let indication = aps.take_pending_security_indication();
-            aps.complete_security_indication_persistence();
-            indication
-        };
+    fn update_devices_of_legacy_routers_keep_a_replay_floor_each() {
+        let mut journal = heapless::Vec::new();
+        let mut durable = 0;
         let mut aps = aps_node(DeviceType::Coordinator, ShortAddress::COORDINATOR);
         aps.aib_mut().aps_trust_center_address = LOCAL_IEEE;
 
         // The router with the higher counter reports first, then the one
         // with the lower counter: both are heard.
-        let high = assert_some!(secured(
-            &aps,
-            HIGH_ROUTER,
-            &update_command(ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin),
-            0xFFFF_FFF0
-        ));
-        let indication = assert_some!(receive(&mut aps, HIGH_ROUTER, 0x4456, &high));
+        let join = legacy_update_command(ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin);
+        let high = assert_some!(legacy_global_frame(&aps, HIGH_ROUTER.0, &join, 0xFFFF_FFF0));
+        let indication = assert_some!(legacy_receive(&mut aps, HIGH_ROUTER, &high, &mut journal, &mut durable));
         assert!(matches!(indication, apsme::SecurityIndication::UpdateDevice(report)
-            if report.source_address == HIGH_ROUTER
+            if report.source_address == HIGH_ROUTER.0
                 && report.source_security == apsme::UpdateDeviceSecurity::DefaultGlobalLinkKey));
         for (counter, status) in
             [(10, ApsUpdateDeviceStatus::StandardDeviceTrustCenterRejoin), (11, ApsUpdateDeviceStatus::DeviceLeft)]
         {
-            let low = assert_some!(secured(&aps, UPDATE_ORIGINATOR, &update_command(status), counter));
-            let heard = assert_some!(receive(&mut aps, UPDATE_ORIGINATOR, 0x4455, &low));
+            let low = assert_some!(legacy_global_frame(&aps, LOW_ROUTER.0, &legacy_update_command(status), counter));
+            let heard = assert_some!(legacy_receive(&mut aps, LOW_ROUTER, &low, &mut journal, &mut durable));
             assert!(
                 matches!(heard, apsme::SecurityIndication::UpdateDevice(report)
-                    if report.source_address == UPDATE_ORIGINATOR && report.status == status),
+                    if report.source_address == LOW_ROUTER.0 && report.status == status),
                 "the lower counter of another legacy router is no replay: {heard:?}"
             );
         }
-        assert_eq!(durable.get(), 0, "no Update-Device commits a replay floor durably");
+        assert_eq!(durable, 0, "an Update-Device's floor waits for its indication to be handled");
         let probe = ApsReplayCounter::from_verified(
             ApsKeyOrigin::PreconfiguredGlobal,
-            UPDATE_ORIGINATOR,
+            LOW_ROUTER.0,
             aps.security().default_tc_link_key(),
             1,
         );
         assert!(aps.security().check_replay_counter(&probe), "the shared floor did not move");
+        let expected = [(HIGH_ROUTER.0, 0xFFFF_FFF0), (LOW_ROUTER.0, 10), (LOW_ROUTER.0, 11)];
+        assert_eq!(journal.len(), expected.len(), "each report advances its sender's floor: {journal:?}");
+        for (floor, (source, counter)) in journal.iter().zip(expected) {
+            assert_eq!(floor.origin, ApsReplayOrigin::PreconfiguredGlobalReport { source });
+            assert_eq!(floor.counter, counter);
+        }
 
         // Every other command under the global key keeps the shared floor.
         let request = [u8::from(ApsCommandId::RequestKey), 0x04];
-        let first = assert_some!(secured(&aps, HIGH_ROUTER, &request, 500));
-        assert!(receive(&mut aps, HIGH_ROUTER, 0x4456, &first).is_some());
-        let older = assert_some!(secured(&aps, UPDATE_ORIGINATOR, &request, 400));
-        assert_eq!(receive(&mut aps, UPDATE_ORIGINATOR, 0x4455, &older), None, "a Request-Key below the shared floor");
+        let first = assert_some!(legacy_global_frame(&aps, HIGH_ROUTER.0, &request, 500));
+        assert!(legacy_receive(&mut aps, HIGH_ROUTER, &first, &mut journal, &mut durable).is_some());
+        let older = assert_some!(legacy_global_frame(&aps, LOW_ROUTER.0, &request, 400));
+        assert_eq!(
+            legacy_receive(&mut aps, LOW_ROUTER, &older, &mut journal, &mut durable),
+            None,
+            "a Request-Key below the shared floor"
+        );
         assert!(
             !aps.security().check_replay_counter(&probe),
             "a Request-Key under the global key moved the shared floor"
         );
+    }
+
+    /// A legacy router's captured report replayed is dropped by that
+    /// router's own floor, also after a reboot: a fresh layer (no NWK floor
+    /// of the hop yet, so only the APS floor guards it) with the floors
+    /// restored as the runtime restores them from the security journal. A
+    /// newer report of the router is heard.
+    #[test]
+    #[cfg(feature = "router")]
+    fn a_legacy_routers_report_replayed_after_a_reboot_is_dropped() {
+        let mut journal = heapless::Vec::new();
+        let mut durable = 0;
+        let mut aps = aps_node(DeviceType::Coordinator, ShortAddress::COORDINATOR);
+        aps.aib_mut().aps_trust_center_address = LOCAL_IEEE;
+        let join = legacy_update_command(ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin);
+        let left = legacy_update_command(ApsUpdateDeviceStatus::DeviceLeft);
+        let high = assert_some!(legacy_global_frame(&aps, HIGH_ROUTER.0, &join, 0xFFFF_FFF0));
+        let low = assert_some!(legacy_global_frame(&aps, LOW_ROUTER.0, &left, 11));
+        assert!(legacy_receive(&mut aps, HIGH_ROUTER, &high, &mut journal, &mut durable).is_some());
+        assert!(legacy_receive(&mut aps, LOW_ROUTER, &low, &mut journal, &mut durable).is_some());
+        assert_eq!(legacy_receive(&mut aps, LOW_ROUTER, &low, &mut journal, &mut durable), None, "a replay");
+        assert_eq!(legacy_receive(&mut aps, HIGH_ROUTER, &high, &mut journal, &mut durable), None, "a replay");
+        assert_eq!(journal.len(), 2, "a replay commits no floor: {journal:?}");
+
+        let mut rebooted = aps_node(DeviceType::Coordinator, ShortAddress::COORDINATOR);
+        rebooted.aib_mut().aps_trust_center_address = LOCAL_IEEE;
+        for floor in journal.clone() {
+            assert!(rebooted.security_mut().restore_replay_counter(floor), "{floor:?} restored");
+        }
+        for (router, frame) in [(LOW_ROUTER, &low), (HIGH_ROUTER, &high)] {
+            assert_eq!(
+                legacy_receive(&mut rebooted, router, frame, &mut journal, &mut durable),
+                None,
+                "replayed after a reboot"
+            );
+        }
+        let rejoin = legacy_update_command(ApsUpdateDeviceStatus::StandardDeviceTrustCenterRejoin);
+        let newer = assert_some!(legacy_global_frame(&rebooted, LOW_ROUTER.0, &rejoin, 12));
+        assert!(
+            legacy_receive(&mut rebooted, LOW_ROUTER, &newer, &mut journal, &mut durable).is_some(),
+            "a newer report is heard"
+        );
+        assert_eq!(durable, 0, "an Update-Device's floor waits for its indication to be handled");
     }
 
     /// A legacy router of a network this Trust Center took over holds the

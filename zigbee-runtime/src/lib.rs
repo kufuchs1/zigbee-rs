@@ -5887,6 +5887,7 @@ impl<M: MacDriver, R: role::Device> ZigbeeDevice<M, R> {
                 | (
                     PersistentReplayCounter::Aps(ApsReplayCounter {
                         origin: ApsReplayOrigin::PreconfiguredGlobal { source: _ }
+                            | ApsReplayOrigin::PreconfiguredGlobalReport { source: _ }
                             | ApsReplayOrigin::DistributedGlobal { source: _ },
                         counter: _,
                         key_fingerprint: _,
@@ -8063,6 +8064,7 @@ impl<M: MacDriver, R: role::Device> ZigbeeDevice<M, R> {
                 | PersistentReplayCounter::Aps(ApsReplayCounter {
                     origin:
                         ApsReplayOrigin::PreconfiguredGlobal { source: _ }
+                        | ApsReplayOrigin::PreconfiguredGlobalReport { source: _ }
                         | ApsReplayOrigin::DistributedGlobal { source: _ },
                     counter: _,
                     key_fingerprint: _,

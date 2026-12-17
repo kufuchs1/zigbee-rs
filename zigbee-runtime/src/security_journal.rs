@@ -108,7 +108,7 @@ use crate::{
 use core::cmp::Ordering;
 use embedded_storage::nor_flash::NorFlash;
 use heapless::Vec;
-use zigbee_aps::security::{ApsKeyType, ApsReplayCounter, ApsReplayOrigin};
+use zigbee_aps::security::{ApsKeyType, ApsReplayCounter, ApsReplayOrigin, MAX_GLOBAL_KEY_REPORT_FLOORS};
 use zigbee_nwk::security::NwkReplayCounter;
 
 /// Default size of one logical journal sector.
@@ -210,6 +210,19 @@ const DEPARTED_KEY_SELECTOR: u8 = 0xDE;
 /// after it is still read. An entry with an unknown kind code is skipped
 /// here the same way.
 const DENIED_DEVICE_SELECTOR: u8 = 0xDB;
+/// Selector byte of a legacy router's report floor
+/// ([`ApsReplayOrigin::PreconfiguredGlobalReport`]) in the replay log.
+///
+/// Stored as a departure marker is (kind 0, see [`DEPARTED_KEY_SELECTOR`]):
+/// the sender's EUI-64 in the source field, the floor's frame counter and
+/// key fingerprint in theirs and this selector in the key-sequence byte. An
+/// image that predates these floors reads it as a legacy NWK floor: skipped,
+/// never restored, dropped at its next generation; every APS floor after it
+/// is still read. A legacy NWK floor whose key sequence happens to equal the
+/// selector reads as such a floor here, under the fingerprint of the network
+/// key it was kept with: it never matches the global key, so it is never
+/// restored and the next sweep of retired floors drops it.
+const GLOBAL_KEY_REPORT_SELECTOR: u8 = 0xD5;
 /// Smallest logical sector that holds a full snapshot and its state record.
 pub const SECURITY_JOURNAL_MIN_SECTOR_SIZE: usize =
     (SECURITY_JOURNAL_MAX_REPLAY_SNAPSHOT_SLOTS + 1) * SECURITY_JOURNAL_SLOT_SIZE;
@@ -572,6 +585,11 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         let counter = u32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]);
         let key_fingerprint = u32::from_le_bytes([entry[12], entry[13], entry[14], entry[15]]);
         let replay = match entry[16] {
+            0 if entry[17] == GLOBAL_KEY_REPORT_SELECTOR => PersistentReplayCounter::Aps(ApsReplayCounter::new(
+                counter,
+                key_fingerprint,
+                ApsReplayOrigin::PreconfiguredGlobalReport { source },
+            )),
             0 => PersistentReplayCounter::Nwk(NwkReplayCounter::new(counter, key_fingerprint, entry[17], source)),
             1 => {
                 let key_type = ApsKeyType::from_u8(entry[17])?;
@@ -632,6 +650,9 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
                     (partner, aps.counter, aps.key_fingerprint, 1, key_type_code(key_type))
                 },
                 ApsReplayOrigin::PreconfiguredGlobal { source } => (source, aps.counter, aps.key_fingerprint, 2, 0),
+                ApsReplayOrigin::PreconfiguredGlobalReport { source } => {
+                    (source, aps.counter, aps.key_fingerprint, 0, GLOBAL_KEY_REPORT_SELECTOR)
+                },
                 ApsReplayOrigin::DistributedGlobal { source } => (source, aps.counter, aps.key_fingerprint, 3, 0),
             },
         };
@@ -786,12 +807,42 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> SecurityStateJournal<S, SECTOR_SIZE>
         departed.push(update).is_ok()
     }
 
+    /// [`Self::merge_replay`] of a legacy router's report floor.
+    fn merge_global_key_report(
+        replay: &mut Vec<PersistentReplayCounter, MAX_PERSISTENT_REPLAY_COUNTERS>,
+        update: PersistentReplayCounter,
+    ) -> Result<(), security_store::Error> {
+        if let Some(index) = replay.iter().position(|stored| stored.same_domain(&update)) {
+            if replay.get(index).is_some_and(|stored| update.counter() > stored.counter()) {
+                let _: PersistentReplayCounter = replay.remove(index);
+                return replay.push(update).map_err(|_full| security_store::Error::Full);
+            }
+            return Ok(());
+        }
+        if replay.iter().filter(|stored| stored.is_global_key_report()).count() >= MAX_GLOBAL_KEY_REPORT_FLOORS
+            && let Some(oldest) = replay.iter().position(|stored| stored.is_global_key_report())
+        {
+            let _: PersistentReplayCounter = replay.remove(oldest);
+        }
+        replay.push(update).map_err(|_full| security_store::Error::Full)
+    }
+
     /// Merge `update` into `replay`: raise the floor of its domain, or add
     /// the domain.
+    ///
+    /// A legacy router's report floor
+    /// ([`ApsReplayOrigin::PreconfiguredGlobalReport`]) is kept in the order
+    /// and bound of the APS security context's table: a raised floor moves
+    /// to the end, and a new sender beyond [`MAX_GLOBAL_KEY_REPORT_FLOORS`]
+    /// replaces the first (least recently raised) one. The log holds them
+    /// in commit order, so every rescan and snapshot rebuilds the same set.
     fn merge_replay(
         replay: &mut Vec<PersistentReplayCounter, MAX_PERSISTENT_REPLAY_COUNTERS>,
         update: PersistentReplayCounter,
     ) -> Result<(), security_store::Error> {
+        if update.is_global_key_report() {
+            return Self::merge_global_key_report(replay, update);
+        }
         if let Some(stored) = replay.iter_mut().find(|stored| stored.same_domain(&update)) {
             if update.counter() > stored.counter() {
                 *stored = update;
@@ -1448,7 +1499,7 @@ fn replay_entry_is_erased(entry: &[u8; REPLAY_ENTRY_LEN]) -> bool { entry.iter()
 mod tests {
     use super::*;
     use embedded_storage::nor_flash::{ErrorType, NorFlashErrorKind, ReadNorFlash};
-    use zigbee_aps::security::DEFAULT_TC_LINK_KEY;
+    use zigbee_aps::security::{Context, DEFAULT_TC_LINK_KEY};
 
     /// The journal under test, on the default 4 KiB sectors.
     type TestJournal = SecurityStateJournal<MockFlash, SECURITY_JOURNAL_SECTOR_SIZE>;
@@ -2922,5 +2973,114 @@ mod tests {
         other.extended_pan_id = [9; 8];
         assert_eq!(again.store(&other), Ok(()));
         assert!(restored_denied(&mut again).is_empty());
+    }
+
+    /// A legacy router's report floor
+    /// ([`ApsReplayOrigin::PreconfiguredGlobalReport`]) under the default
+    /// global key.
+    fn report_floor(source: [u8; 8], counter: u32) -> PersistentReplayCounter {
+        PersistentReplayCounter::Aps(ApsReplayCounter::new(
+            counter,
+            key_fingerprint(&DEFAULT_TC_LINK_KEY),
+            ApsReplayOrigin::PreconfiguredGlobalReport { source },
+        ))
+    }
+
+    /// Every replay floor the journal holds, in its order.
+    fn restored_floors(journal: &mut TestJournal) -> Vec<PersistentReplayCounter, 32> {
+        let mut entries = Vec::new();
+        assert_eq!(journal.visit_replay_counters(&mut |entry| assert_eq!(entries.push(entry), Ok(()))), Ok(()));
+        entries
+    }
+
+    /// A legacy router's report floor is a kind-0 replay entry with its own
+    /// selector, as a departure marker is: an image that predates it reads
+    /// it as a legacy NWK floor and reads on, so the APS floor after it in
+    /// the same slot is restored; this image restores it as the report floor
+    /// it is, so a captured report stays a replay after a reboot.
+    #[test]
+    fn a_report_floor_is_an_entry_earlier_images_skip() {
+        let mut journal = test_journal(MockFlash::new());
+        assert_eq!(journal.store(&commissioned_state()), Ok(()));
+        let before = durable_replay(5);
+        let after = durable_replay_for([0x34; 8], key_fingerprint(&[6; 16]), 9);
+        let report = report_floor([0x52; 8], 7);
+        assert_eq!(journal.commit_replay_counter(before), Ok(()));
+        assert_eq!(journal.commit_replay_counter(report), Ok(()));
+        assert_eq!(journal.commit_replay_counter(after), Ok(()));
+        assert_eq!(journal.commit_replay_counter(report_floor([0x52; 8], 7)), Ok(()), "not again");
+
+        let raw = raw_replay_entries(&mut journal);
+        assert_eq!(raw.as_slice(), &[before, report, after]);
+        let entry = TestJournal::encode_replay_entry(report);
+        assert_eq!((entry[16], entry[17], &entry[18..20]), (0, GLOBAL_KEY_REPORT_SELECTOR, &[0_u8, 0][..]));
+        assert_eq!(&entry[..8], &[0x52; 8]);
+        assert_eq!(&entry[8..12], &7_u32.to_le_bytes());
+
+        let mut rebooted = test_journal(journal.into_storage());
+        assert_eq!(restored_floors(&mut rebooted).as_slice(), &[before, report, after]);
+    }
+
+    /// The journal keeps the report floors of the
+    /// [`MAX_GLOBAL_KEY_REPORT_FLOORS`] most recently heard senders, in the
+    /// order the APS security context keeps them: a raised floor moves to
+    /// the end, a new sender replaces the least recently raised one. A
+    /// rescan and a rollover rebuild the same set in the same order, and
+    /// the context restored from it drops exactly the captured reports.
+    #[test]
+    fn report_floors_keep_the_most_recent_senders_across_rescans_and_rollovers() {
+        let source = |index: u8| [0x80 | index; 8];
+        let mut journal = test_journal(MockFlash::new());
+        assert_eq!(journal.store(&commissioned_state()), Ok(()));
+        let senders = u8::try_from(MAX_GLOBAL_KEY_REPORT_FLOORS).unwrap_or(u8::MAX);
+        for index in 0..senders {
+            assert_eq!(journal.commit_replay_counter(report_floor(source(index), 10)), Ok(()));
+        }
+        // The first sender reports again, then one more sender is heard: the
+        // second sender's floor is the least recently raised and goes.
+        assert_eq!(journal.commit_replay_counter(report_floor(source(0), 11)), Ok(()));
+        assert_eq!(journal.commit_replay_counter(report_floor(source(senders), 10)), Ok(()));
+
+        let mut expected: Vec<PersistentReplayCounter, 32> = Vec::new();
+        for index in 2..senders {
+            assert_eq!(expected.push(report_floor(source(index), 10)), Ok(()));
+        }
+        assert_eq!(expected.push(report_floor(source(0), 11)), Ok(()));
+        assert_eq!(expected.push(report_floor(source(senders), 10)), Ok(()));
+        assert_eq!(restored_floors(&mut journal), expected, "the live cache");
+        let mut rescanned = test_journal(journal.into_storage());
+        assert_eq!(restored_floors(&mut rescanned), expected, "a rescan");
+
+        // Fill the sector with other floors until it rolls over.
+        let generation_before = assert_some!(generation(&mut rescanned));
+        let mut counter = 1;
+        while generation(&mut rescanned) == Some(generation_before) {
+            assert_eq!(rescanned.commit_replay_counter(durable_replay(counter)), Ok(()));
+            counter = counter.saturating_add(1);
+        }
+        let mut rebooted = test_journal(rescanned.into_storage());
+        let floors = restored_floors(&mut rebooted);
+        let reports: Vec<PersistentReplayCounter, 32> =
+            floors.iter().copied().filter(|floor| floor.is_global_key_report()).collect();
+        assert_eq!(reports, expected, "a rollover");
+
+        let mut context = Context::new();
+        for floor in reports {
+            if let PersistentReplayCounter::Aps(aps) = floor {
+                assert!(context.restore_replay_counter(aps), "{aps:?} restored");
+            }
+        }
+        let probe = |index: u8, floor: u32| {
+            ApsReplayCounter::new(
+                floor,
+                key_fingerprint(&DEFAULT_TC_LINK_KEY),
+                ApsReplayOrigin::PreconfiguredGlobalReport { source: source(index) },
+            )
+        };
+        assert!(!context.check_replay_counter(&probe(0, 11)), "the raised floor holds");
+        assert!(context.check_replay_counter(&probe(0, 12)), "a newer report is heard");
+        assert!(!context.check_replay_counter(&probe(senders, 10)), "the newest sender's floor holds");
+        assert!(!context.check_replay_counter(&probe(2, 10)), "an older sender's floor holds");
+        assert!(context.check_replay_counter(&probe(1, 10)), "the evicted sender has no floor");
     }
 }

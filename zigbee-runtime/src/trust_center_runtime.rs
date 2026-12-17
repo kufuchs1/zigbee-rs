@@ -53,8 +53,13 @@
 //!   keeps the global key (`adopt_global_key_of_legacy_parent`); a proven key
 //!   never changes so. Its Update-Devices, like every Update-Device under the
 //!   global key, keep out of the one APS replay floor that key has for every
-//!   sender (the NWK replay floor of the hop that secured them still drops a
-//!   verbatim replay).
+//!   sender and are held to a durable floor of their sender's own instead (the
+//!   16 most recently heard senders): incoming NWK floors are RAM-only, so
+//!   after a restart only that floor drops a captured report replayed before
+//!   the hop's next frame. Anyone holding the network key can still forge such
+//!   a report (the global key proves nothing more), so moving a router onto the
+//!   global key needs no more than that, as `EmberZNet`'s global-key reports
+//!   do.
 //!
 //! # Departed devices
 //!

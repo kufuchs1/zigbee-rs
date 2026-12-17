@@ -236,13 +236,30 @@ impl PersistentReplayCounter {
         }
     }
 
+    /// Whether it is a legacy router's report floor
+    /// ([`ApsReplayOrigin::PreconfiguredGlobalReport`]).
+    pub(crate) const fn is_global_key_report(self) -> bool {
+        matches!(
+            self,
+            Self::Aps(ApsReplayCounter {
+                origin: ApsReplayOrigin::PreconfiguredGlobalReport { source: _ },
+                counter: _,
+                key_fingerprint: _,
+                ..
+            })
+        )
+    }
+
     /// Whether `tombstone` removes this floor.
     pub(crate) fn matches_tombstone(self, tombstone: ReplayCounterTombstone) -> bool {
         match tombstone {
             ReplayCounterTombstone::Device(address) => match self {
                 Self::Aps(replay) => match replay.origin {
                     ApsReplayOrigin::KeyPair { partner, key_type: _ } => partner == address,
+                    // A legacy router's report floor outlives the router:
+                    // dropping it would re-admit its captured reports.
                     ApsReplayOrigin::PreconfiguredGlobal { source: _ }
+                    | ApsReplayOrigin::PreconfiguredGlobalReport { source: _ }
                     | ApsReplayOrigin::DistributedGlobal { source: _ } => false,
                 },
                 Self::Nwk(replay) => replay.source == address,

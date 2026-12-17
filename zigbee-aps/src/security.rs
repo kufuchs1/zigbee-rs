@@ -65,6 +65,13 @@ pub const MAX_KEY_PAIRS_PER_PARTNER: usize = 2;
 pub const MAX_GLOBAL_REPLAY_ENTRIES: usize = 16;
 /// Live replay state has exactly one domain for each global key regime.
 const MAX_ACTIVE_GLOBAL_REPLAY_DOMAINS: usize = 2;
+/// Senders of Update-Devices under the preconfigured global key that keep a
+/// replay floor of their own.
+///
+/// They are the legacy routers of a network this Trust Center took over
+/// ([`ApsReplayOrigin::PreconfiguredGlobalReport`]). A further sender takes
+/// the slot of the one whose floor advanced longest ago.
+pub const MAX_GLOBAL_KEY_REPORT_FLOORS: usize = 16;
 
 /// Well-known Zigbee 3.0 default Trust Center link key (`ZigBeeAlliance09`).
 pub const DEFAULT_TC_LINK_KEY: [u8; 16] = [
@@ -338,6 +345,19 @@ pub enum ApsReplayOrigin {
         /// The authenticated sender.
         source: IeeeAddress,
     },
+    /// The replay domain of one sender's Update-Device commands under the
+    /// preconfigured global key: the reports of a legacy router that has no
+    /// key pair of its own (`apsde`'s `ReplayDeferral::shares_global_floor`).
+    ///
+    /// Unlike [`Self::PreconfiguredGlobal`], `source` is part of domain
+    /// equality: every such router has a floor of its own, so one router's
+    /// higher counter never silences another. At most
+    /// [`MAX_GLOBAL_KEY_REPORT_FLOORS`] are kept, the least recently advanced
+    /// one making way for a new sender.
+    PreconfiguredGlobalReport {
+        /// The authenticated sender.
+        source: IeeeAddress,
+    },
 }
 
 #[expect(
@@ -354,6 +374,10 @@ impl PartialEq for ApsReplayOrigin {
             ) => left_partner == right_partner && left_key_type == right_key_type,
             (Self::PreconfiguredGlobal { source: _ }, Self::PreconfiguredGlobal { source: _ })
             | (Self::DistributedGlobal { source: _ }, Self::DistributedGlobal { source: _ }) => true,
+            (
+                Self::PreconfiguredGlobalReport { source: left_source },
+                Self::PreconfiguredGlobalReport { source: right_source },
+            ) => left_source == right_source,
             _ => false,
         }
     }
@@ -372,6 +396,22 @@ pub struct ApsReplayCounter {
 }
 
 impl ApsReplayCounter {
+    /// The floor of the same frame in its sender's Update-Device domain
+    /// ([`ApsReplayOrigin::PreconfiguredGlobalReport`]), when it is a floor
+    /// of the preconfigured global key; `None` otherwise.
+    #[inline]
+    #[must_use = "the replay floor is only built"]
+    pub const fn as_global_key_report(self) -> Option<Self> {
+        match self.origin {
+            ApsReplayOrigin::PreconfiguredGlobal { source } => {
+                Some(Self { origin: ApsReplayOrigin::PreconfiguredGlobalReport { source }, ..self })
+            },
+            ApsReplayOrigin::DistributedGlobal { source: _ }
+            | ApsReplayOrigin::KeyPair { partner: _, key_type: _ }
+            | ApsReplayOrigin::PreconfiguredGlobalReport { source: _ } => None,
+        }
+    }
+
     /// The replay floor of a frame that `key` of `origin` verified with the
     /// frame counter `counter`, sent by `source`.
     #[inline]
@@ -494,6 +534,12 @@ pub struct Context {
     /// key-pair entry may hold `derive_ezsp_hashed_link_key(root, partner)`
     /// (see [`Self::set_ezsp_hashed_link_key_root`]).
     ezsp_hashed_link_key_root:     Option<AesKey>,
+    /// Per-sender floors of Update-Device commands under the preconfigured
+    /// global key ([`ApsReplayOrigin::PreconfiguredGlobalReport`]), least
+    /// recently advanced first. They are durable like every APS floor, so a
+    /// captured report stays a replay across a reboot, when no NWK floor of
+    /// the hop that secured it exists yet. Dropped with the global floors.
+    global_key_report_floors:      heapless::Vec<ApsReplayCounter, MAX_GLOBAL_KEY_REPORT_FLOORS>,
     /// The global outgoing counter reservation (`global-aps-counter`).
     #[cfg(feature = "global-aps-counter")]
     global_outgoing:               Option<GlobalApsCounter>,
@@ -507,8 +553,9 @@ pub struct Context {
     /// factory reset) is rejected until its counter passes the floor. The
     /// floor is dropped by [`Self::clear_keys`] (leave / factory reset) and
     /// whenever the global key value changes. An Update-Device under the
-    /// preconfigured global key is neither checked against nor advances it
-    /// (the reports of legacy routers, `apsde`'s
+    /// preconfigured global key is neither checked against nor advances it:
+    /// it has a floor per sender in [`Self::global_key_report_floors`] (the
+    /// reports of legacy routers, `apsde`'s
     /// `ReplayDeferral::shares_global_floor`).
     global_replay_table:           heapless::Vec<ApsReplayCounter, MAX_ACTIVE_GLOBAL_REPLAY_DOMAINS>,
     /// Link key table.
@@ -609,6 +656,11 @@ impl Context {
                     .find(|entry| entry.origin == replay.origin)
                     .map_or_else(|| !self.global_replay_table.is_full(), |entry| replay.counter > entry.counter)
             },
+            ApsReplayOrigin::PreconfiguredGlobalReport { source: _ } => self
+                .global_key_report_floors
+                .iter()
+                .find(|entry| entry.origin == replay.origin)
+                .is_none_or(|entry| replay.counter > entry.counter),
         }
     }
 
@@ -652,6 +704,7 @@ impl Context {
         }
         self.key_table.clear();
         self.global_replay_table.clear();
+        self.global_key_report_floors.clear();
         self.stale_incoming_floors.clear();
         self.set_ezsp_hashed_link_key_root(None);
         #[cfg(feature = "global-aps-counter")]
@@ -699,6 +752,23 @@ impl Context {
                 } else {
                     // One domain per global key regime: the table holds both.
                     self.global_replay_table.push(replay).unwrap_or_else(drop);
+                }
+            },
+            ApsReplayOrigin::PreconfiguredGlobalReport { source: _ } => {
+                // An advanced floor moves to the most recent end; a floor is
+                // never lowered. The security journal keeps the same order
+                // and bound, so a restore rebuilds this table as it was.
+                let floors = &mut self.global_key_report_floors;
+                if let Some(index) = floors.iter().position(|entry| entry.origin == replay.origin) {
+                    if floors.get(index).is_some_and(|stored| replay.counter > stored.counter) {
+                        let _: ApsReplayCounter = floors.remove(index);
+                        floors.push(replay).unwrap_or_else(drop);
+                    }
+                } else {
+                    if floors.is_full() {
+                        let _: ApsReplayCounter = floors.remove(0);
+                    }
+                    floors.push(replay).unwrap_or_else(drop);
                 }
             },
         }
@@ -947,6 +1017,7 @@ impl Context {
             distributed_security_link_key: None,
             ezsp_hashed_link_key_root: None,
             global_replay_table: heapless::Vec::new(),
+            global_key_report_floors: heapless::Vec::new(),
             stale_incoming_floors: heapless::Vec::new(),
             #[cfg(feature = "global-aps-counter")]
             global_outgoing: None,
@@ -1022,7 +1093,8 @@ impl Context {
     fn replay_key(&self, origin: ApsReplayOrigin) -> Option<AesKey> {
         match origin {
             ApsReplayOrigin::KeyPair { partner, key_type } => self.find_key(&partner, key_type).map(|entry| entry.key),
-            ApsReplayOrigin::PreconfiguredGlobal { source: _ } => Some(self.default_tc_link_key),
+            ApsReplayOrigin::PreconfiguredGlobal { source: _ }
+            | ApsReplayOrigin::PreconfiguredGlobalReport { source: _ } => Some(self.default_tc_link_key),
             ApsReplayOrigin::DistributedGlobal { source: _ } => self.distributed_security_link_key,
         }
     }
@@ -1062,6 +1134,7 @@ impl Context {
         if self.default_tc_link_key != key {
             self.global_replay_table
                 .retain(|entry| !matches!(entry.origin, ApsReplayOrigin::PreconfiguredGlobal { source: _ }));
+            self.global_key_report_floors.clear();
         }
         self.default_tc_link_key = key;
     }
