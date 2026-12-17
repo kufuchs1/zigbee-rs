@@ -322,9 +322,15 @@ pub struct NwkRxSecurityStats {
     pub decrypt_failures:               u32,
     /// Frames that authenticated and decrypted.
     pub decrypt_successes:              u32,
+    /// Frames refused as exact duplicates: the frame counter equals the
+    /// floor, the counter of the last frame accepted from the source (a
+    /// neighbour's broadcast retransmission, a sender the MAC's duplicate
+    /// filter no longer remembers). Benign; not counted as replays.
+    pub duplicate_rejections:           u32,
     /// Frames for whose key sequence number no key is held.
     pub missing_keys:                   u32,
-    /// Frames refused as replays (frame counter not above the floor).
+    /// Frames refused as replays: the frame counter below the floor (a
+    /// device whose counter went backwards, or a replay attack).
     pub replay_rejections:              u32,
     /// New sources refused because the RAM replay table had no room (not a
     /// replay): see `docs/book/src/advanced/nv-storage.md`.

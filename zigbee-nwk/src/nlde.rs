@@ -628,11 +628,20 @@ impl<M: MacDriver> NwkLayer<M> {
         ) {
             ReplayAdmission::Fresh => {},
             ReplayAdmission::Replay => {
-                self.rx_security_stats.replay_rejections = self.rx_security_stats.replay_rejections.wrapping_add(1);
                 let floor = self.security.replay_floor(&sec_hdr.source_address, sec_hdr.key_seq_number);
                 let now_us = self.mac.monotonic_micros();
-                self.replay_drops.record(sec_hdr.source_address, floor, sec_hdr.frame_counter, now_us);
-                log::warn!("[NWK] Frame counter replay from 0x{:04X}", src.get());
+                if floor == Some(sec_hdr.frame_counter) {
+                    // The last accepted frame once more: a duplicate, not a
+                    // counter that went back. Refused all the same.
+                    self.rx_security_stats.duplicate_rejections =
+                        self.rx_security_stats.duplicate_rejections.wrapping_add(1);
+                    self.replay_drops.record_duplicate(sec_hdr.source_address);
+                    log::debug!("[NWK] Duplicate secured frame from 0x{:04X}", src.get());
+                } else {
+                    self.rx_security_stats.replay_rejections = self.rx_security_stats.replay_rejections.wrapping_add(1);
+                    self.replay_drops.record(sec_hdr.source_address, floor, sec_hdr.frame_counter, now_us);
+                    log::warn!("[NWK] Frame counter replay from 0x{:04X}", src.get());
+                }
                 return None;
             },
             ReplayAdmission::TableFull => {
@@ -8696,11 +8705,13 @@ mod tests {
         assert_eq!(second_data.payload.as_slice(), &[0x5A, 0xA5]);
         assert_eq!(second_data.src_addr, ORIGIN);
 
-        // The incoming counter was committed, so the very same frame is now a
-        // replay — and nothing further goes on air.
+        // The incoming counter was committed, so the very same frame is now
+        // refused (an exact duplicate, not a replay) — and nothing further
+        // goes on air.
         assert!(block_on(relay.process_incoming_nwk_frame(&on_air, 42)).is_none());
         send_scheduled_relays(&mut relay);
-        assert_eq!(relay.rx_security_stats().replay_rejections, 1);
+        let stats = relay.rx_security_stats();
+        assert_eq!((stats.duplicate_rejections, stats.replay_rejections), (1, 0));
         assert_eq!(relay.mac.tx_history().len(), 1);
     }
 
@@ -8760,18 +8771,25 @@ mod tests {
         assert!(router.security.has_frame_counter_for_key(&replay_source(0), KEY_SEQ));
         assert!(router.security.has_frame_counter_for_key(&replay_source(1), KEY_SEQ));
 
-        // The newcomer's floor is now authoritative: the same frame replays.
+        // The newcomer's floor is now authoritative: the same frame is
+        // refused as an exact duplicate (its counter equals the floor), not
+        // as a replay, and makes no replay record.
         assert!(router.replay_drops().is_empty(), "a full table's refusal is no replay");
         assert!(block_on(router.process_incoming_nwk_frame(&on_air, 42)).is_none());
         let replayed_stats = router.rx_security_stats();
-        assert_eq!(replayed_stats.replay_rejections, 1);
+        assert_eq!((replayed_stats.duplicate_rejections, replayed_stats.replay_rejections), (1, 0));
         assert_eq!(replayed_stats.replay_table_full, 1);
-        // The drop names its source, the floor that refused it and the
-        // refused counter, which equals the floor (the same frame).
+        assert!(router.replay_drops().is_empty(), "a duplicate is no replay");
+        // A floor above the frame's counter (the source's counter went
+        // back): a replay, recorded with its source, the floor that refused
+        // it and the refused counter.
+        let floor = assert_some!(router.security.replay_floor(&ORIGIN_IEEE, KEY_SEQ));
+        assert!(router.security.commit_frame_counter_for_key(&ORIGIN_IEEE, KEY_SEQ, floor + 10));
+        assert!(block_on(router.process_incoming_nwk_frame(&on_air, 42)).is_none());
+        assert_eq!(router.rx_security_stats().replay_rejections, 1);
         let drop = assert_some!(router.replay_drops().get(0));
-        assert_eq!((drop.source, drop.count), (ORIGIN_IEEE, 1));
-        assert_eq!(drop.floor, Some(drop.received));
-        assert_eq!(drop.floor, router.security.replay_floor(&ORIGIN_IEEE, KEY_SEQ));
+        assert_eq!((drop.source, drop.count, drop.duplicates), (ORIGIN_IEEE, 1, 0));
+        assert_eq!((drop.floor, drop.received), (Some(floor + 10), floor));
         assert_eq!(router.security.replay_floor_count(&ORIGIN_IEEE), 1);
     }
 
@@ -8781,25 +8799,31 @@ mod tests {
         let on_air = assert_some!(secured_frame_on_air(OUR_ADDR, &[0x5A, 0xA5]));
         let mut router = secured_node(DeviceType::Router, OUR_ADDR, DEST_IEEE);
         assert!(block_on(router.process_incoming_nwk_frame(&on_air, 42)).is_some());
-        let floor = assert_some!(router.security.replay_floor(&ORIGIN_IEEE, KEY_SEQ));
+        let sent = assert_some!(router.security.replay_floor(&ORIGIN_IEEE, KEY_SEQ));
+        // The source counted further before its counter went back.
+        let floor = sent + 100;
+        assert!(router.security.commit_frame_counter_for_key(&ORIGIN_IEEE, KEY_SEQ, floor));
 
         // A device whose counter went back: dropped and recorded, twice.
         assert!(block_on(router.process_incoming_nwk_frame(&on_air, 42)).is_none());
         assert!(block_on(router.process_incoming_nwk_frame(&on_air, 42)).is_none());
         assert_eq!(router.rx_security_stats().replay_rejections, 2);
         let drop = *assert_some!(router.replay_drops().get(0));
-        assert_eq!((drop.source, drop.count, drop.floor, drop.received), (ORIGIN_IEEE, 2, Some(floor), floor));
+        assert_eq!((drop.source, drop.count, drop.floor, drop.received), (ORIGIN_IEEE, 2, Some(floor), sent));
         assert_eq!(router.replay_drops().len(), 1);
 
         // The owner clears its floor: the next frame is admitted and sets
-        // the floor again, so the frame after it replays once more.
+        // the floor again, so the same frame after it is a duplicate,
+        // counted apart in the source's record.
         router.security.clear_frame_counters_for_source(&ORIGIN_IEEE);
         assert_eq!(router.security.replay_floor(&ORIGIN_IEEE, KEY_SEQ), None);
         assert_eq!(router.security.replay_floor_count(&ORIGIN_IEEE), 0);
         assert!(block_on(router.process_incoming_nwk_frame(&on_air, 42)).is_some());
-        assert_eq!(router.security.replay_floor(&ORIGIN_IEEE, KEY_SEQ), Some(floor));
+        assert_eq!(router.security.replay_floor(&ORIGIN_IEEE, KEY_SEQ), Some(sent));
         assert!(block_on(router.process_incoming_nwk_frame(&on_air, 42)).is_none());
-        assert_eq!(router.replay_drops().get(0).map(|entry| entry.count), Some(3));
+        assert_eq!(router.replay_drops().get(0).map(|entry| (entry.count, entry.duplicates)), Some((2, 1)));
+        let stats = router.rx_security_stats();
+        assert_eq!((stats.replay_rejections, stats.duplicate_rejections), (2, 1));
     }
 
     #[test]
@@ -8861,9 +8885,10 @@ mod tests {
         for i in 1..MAX_FRAME_COUNTER_ENTRIES {
             assert!(device.security.has_frame_counter_for_key(&replay_source(i), KEY_SEQ));
         }
-        // The parent's floor is authoritative: the same frame now replays.
+        // The parent's floor is authoritative: the same frame is now refused
+        // (an exact duplicate).
         assert!(block_on(device.process_incoming_nwk_frame(&on_air, 42)).is_none());
-        assert_eq!(device.rx_security_stats().replay_rejections, 1);
+        assert_eq!(device.rx_security_stats().duplicate_rejections, 1);
     }
 
     #[test]

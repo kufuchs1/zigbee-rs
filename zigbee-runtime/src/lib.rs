@@ -10500,8 +10500,8 @@ mod resume_tests {
             FRAME_COUNTER
         ));
 
-        // Within the boot the RAM floor is authoritative: equal and older
-        // counters are rejected.
+        // Within the boot the RAM floor is authoritative: equal (a
+        // duplicate) and older (a replay) counters are rejected.
         for stale in [FRAME_COUNTER, FRAME_COUNTER - 1] {
             assert_ok!(block_on(device.process_incoming_with_security_store(
                 &indication(assert_some!(data(stale))),
@@ -10509,7 +10509,8 @@ mod resume_tests {
                 &mut store
             )));
         }
-        assert_eq!(device.nwk_rx_security_stats().replay_rejections, 2);
+        let stats = device.nwk_rx_security_stats();
+        assert_eq!((stats.duplicate_rejections, stats.replay_rejections), (1, 1));
         assert_eq!(store.replay_calls, 0);
         let mut persisted = 0_i32;
         assert_ok!(store.visit_replay_counters(&mut |_| persisted += 1_i32));
@@ -13298,9 +13299,9 @@ mod resume_tests {
 
         block_on(device.process_incoming(&indication(replay), &mut []));
         assert_eq!(
-            device.nwk_rx_security_stats().replay_rejections,
+            device.nwk_rx_security_stats().duplicate_rejections,
             1,
-            "a committed frame counter must reject the replay"
+            "a committed frame counter must reject the same counter again"
         );
         assert_eq!(device.nwk_rx_security_stats().decrypt_successes, 1);
     }

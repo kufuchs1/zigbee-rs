@@ -96,7 +96,12 @@ replay table (`zigbee_nwk::security`, `MAX_FRAME_COUNTER_ENTRIES`: 64 in
   NWK maintenance (one-second ticks) and resets on every accepted frame;
 - a refused new sender is counted in `NwkRxSecurityStats::replay_table_full`
   and logged as `Replay table full — refusing new source`, separately from a
-  real replay (`replay_rejections`, `Frame counter replay`);
+  real replay (`replay_rejections`, `Frame counter replay`: a counter below
+  the floor) and from an exact duplicate (`duplicate_rejections`, logged at
+  debug level: a counter equal to the floor, the last accepted frame once
+  more, such as a neighbour's broadcast retransmission). Both are refused;
+  `replay_drops` records the sources of real replays and counts a source's
+  duplicates in its record without making one for them;
 - floors for a key sequence are dropped only when that key is removed or its
   material is replaced. A key update whose snapshot fails to commit keeps the
   active key's floors and fences further receive until the snapshot commits;

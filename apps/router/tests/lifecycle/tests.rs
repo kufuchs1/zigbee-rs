@@ -2990,14 +2990,15 @@ fn secured_reassignment_response_follows_durable_intent_with_a_ram_replay_floor(
     );
     assert!(assert_some!(child_store.table()).pending_reassignment().is_none());
 
-    // Same boot: the RAM floor rejects a replay of the accepted frame.
+    // Same boot: the RAM floor rejects the accepted frame once more (an
+    // exact duplicate).
     let replay_mac = app.node_mut().device_mut().mac_mut();
     replay_mac.clear_tx_history();
     replay_mac.set_rx_delay_us(0);
     replay_mac.enqueue_rx(conflict());
-    let rejections = app.node().device().nwk_rx_security_stats().replay_rejections;
+    let rejections = app.node().device().nwk_rx_security_stats().duplicate_rejections;
     assert_ok!(block_on(app.step()));
-    assert_eq!(app.node().device().nwk_rx_security_stats().replay_rejections, rejections + 1);
+    assert_eq!(app.node().device().nwk_rx_security_stats().duplicate_rejections, rejections + 1);
     assert_eq!(outbound_nwk_command_count(app.node().device().mac(), NwkCommandId::RejoinResponse), 0);
     drop(app);
     assert_eq!(nwk_replay_count(&mut security), 0);
