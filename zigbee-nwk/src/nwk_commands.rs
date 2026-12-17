@@ -1290,11 +1290,7 @@ impl<M: MacDriver> NwkLayer<M> {
         // Only the serialized payload lives across the transmission below.
         let mut payload = [0_u8; 16];
         let len = {
-            let dst_ieee = if is_unicast_address(dest) {
-                self.find_ieee_by_short(dest).filter(|ieee| *ieee != [0; 8] && *ieee != [0xFF; 8])
-            } else {
-                None
-            };
+            let dst_ieee = if is_unicast_address(dest) { self.find_ieee_by_short(dest) } else { None };
             RouteRequest { command_options: 0x00, route_request_id: rreq_id, dst_addr: dest, path_cost, dst_ieee }
                 .serialize(&mut payload)
         };

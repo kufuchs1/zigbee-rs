@@ -1350,10 +1350,16 @@ impl<M: MacDriver> NwkLayer<M> {
     }
 
     /// Look up an IEEE address by short address: one-hop neighbors first, then
-    /// the network-wide address map.
+    /// the network-wide address map. An IEEE address that is not known yet
+    /// (all zeros or all ones, as an entry added before its extended address
+    /// was learned holds) is no answer: the address map is asked instead.
     #[inline]
     pub fn find_ieee_by_short(&self, short: ShortAddress) -> Option<IeeeAddress> {
-        self.neighbors.find_by_short(short).map(|entry| entry.ieee_address).or_else(|| self.address_map.ieee_of(short))
+        self.neighbors
+            .find_by_short(short)
+            .map(|entry| entry.ieee_address)
+            .filter(|ieee| is_known_ieee(*ieee))
+            .or_else(|| self.address_map.ieee_of(short).filter(|ieee| is_known_ieee(*ieee)))
     }
 
     /// Look up a short address by IEEE address: one-hop neighbors first, then
@@ -1437,6 +1443,7 @@ impl<M: MacDriver> NwkLayer<M> {
 
         self.neighbors.add_or_update(entry).or(Err(NwkStatus::NeighborTableFull))?;
         self.security.clear_frame_counters_for_source(&child_ieee);
+        self.source_route_table.remove(assigned_addr);
         if let Some((previous_address, _)) = existing_neighbor {
             self.indirect.remove_all(previous_address);
             self.routing.remove(previous_address);
@@ -1483,7 +1490,11 @@ impl<M: MacDriver> NwkLayer<M> {
         }
 
         if self.neighbors.find_by_ieee(&child_ieee).is_some() {
-            return self.rejoin_known_neighbor(child_ieee, capability, secured);
+            let rejoined = self.rejoin_known_neighbor(child_ieee, capability, secured);
+            if let Ok(address) = rejoined {
+                self.source_route_table.remove(address);
+            }
+            return rejoined;
         }
 
         // A known child may perform a Trust Center rejoin while joining is
@@ -1531,6 +1542,9 @@ impl<M: MacDriver> NwkLayer<M> {
         if !secured {
             self.security.clear_frame_counters_for_source(&child_ieee);
         }
+        // A path recorded before the device became this node's child would
+        // send its frames past the indirect queue to its old parent.
+        self.source_route_table.remove(assigned_address);
         Ok(assigned_address)
     }
 
@@ -1829,6 +1843,18 @@ impl<M: MacDriver> NwkLayer<M> {
             return false;
         }
         self.update_address_map(device, device_ieee);
+        // A source route whose last relay is not the reporting parent is the
+        // path the device had before it moved: drop it, so the next frame
+        // does not keep going to the old parent until a Network Status
+        // reports it broken.
+        if self.source_route_table.lookup(device).is_some_and(|relays| relays.first() != Some(&parent)) {
+            self.source_route_table.remove(device);
+            log::info!(
+                "[NWK] 0x{:04X} joined through 0x{:04X}: its old source route dropped",
+                device.get(),
+                parent.get()
+            );
+        }
         if self
             .neighbors
             .find_by_short(device)
@@ -1857,8 +1883,8 @@ impl<M: MacDriver> NwkLayer<M> {
     }
 
     /// `parent` reported that `device` left (Update-Device "device left"):
-    /// drop a normal route to it through that parent. Returns whether one
-    /// was dropped.
+    /// drop a normal route to it through that parent, and a source route
+    /// whose last relay is that parent. Returns whether a route was dropped.
     #[cfg(feature = "router")]
     #[inline]
     pub fn note_device_left_parent(&mut self, device: ShortAddress, parent: ShortAddress) -> bool {
@@ -1867,7 +1893,12 @@ impl<M: MacDriver> NwkLayer<M> {
         if through_parent {
             self.routing.remove(device);
         }
-        through_parent
+        let source_routed =
+            self.source_route_table.lookup(device).is_some_and(|relays| relays.first() == Some(&parent));
+        if source_routed {
+            self.source_route_table.remove(device);
+        }
+        through_parent || source_routed
     }
 
     /// R22 §3.6.1.4.3.2 parent orphan procedure — resolve an orphan's extended
@@ -2528,8 +2559,15 @@ impl<M: MacDriver> NwkLayer<M> {
     pub fn stop_concentrator(&mut self) {
         self.concentrator.active = false;
         self.concentrator.rreq_due = false;
+        // Paths recorded for this concentrator are not maintained while it is
+        // off (no many-to-one Route Requests, so no Route Records): a later
+        // start learns them afresh.
+        self.source_route_table.clear();
         #[cfg(feature = "adaptive-policy")]
-        self.mtorr.set_policy(None);
+        {
+            self.mtorr.set_policy(None);
+            self.mtorr.forget_history();
+        };
         log::info!("[NWK] Concentrator mode disabled");
     }
 
@@ -2961,6 +2999,13 @@ impl<M: MacDriver> NwkLayer<M> {
         log::info!("[NWK] End-device child 0x{:04X} moved to another parent: evicted", short.get());
         Some(short)
     }
+}
+
+/// Whether `ieee` names a device: all zeros and all ones stand for an
+/// extended address that is not known.
+pub(crate) const fn is_known_ieee(ieee: IeeeAddress) -> bool {
+    let bits = u64::from_le_bytes(ieee);
+    bits != 0 && bits != u64::MAX
 }
 
 /// The neighbor device type of a joining device with `capability`: a router

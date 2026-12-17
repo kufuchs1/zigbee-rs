@@ -57,6 +57,21 @@ use zigbee_types::{IeeeAddress, MacAddress, ShortAddress};
 /// Bounds every heap-free frame buffer on the transmit and relay paths.
 pub(crate) const MAX_NWK_FRAME: usize = 128;
 
+/// Largest NWK frame one MAC data frame carries: `aMaxPhyPacketSize` (127)
+/// less the 9-byte MAC header of a frame with short addresses and PAN ID
+/// compression and the 2-byte FCS.
+#[cfg(feature = "router")]
+const MAX_NWK_FRAME_ON_AIR: usize = 116;
+
+/// The NWK header of a data frame without IEEE addresses, multicast control
+/// or source route: frame control, destination, source, radius, sequence.
+#[cfg(feature = "router")]
+const NWK_BASE_HEADER_LEN: usize = 8;
+
+/// The MIC of NWK security level 5 (ENC-MIC-32).
+#[cfg(feature = "router")]
+const NWK_MIC_LEN: usize = 4;
+
 /// Largest CCM* additional authenticated data block (NWK header || aux header).
 ///
 /// A NWK header is at most 8 fixed bytes + two IEEE addresses + the multicast
@@ -2469,7 +2484,8 @@ impl<M: MacDriver> NwkLayer<M> {
         // attaching an empty subframe would put a relay count of zero on air
         // and force every receiver to fall back to its routing table anyway.
         #[cfg(feature = "router")]
-        let source_route_subframe = self.source_route_to(dst_addr);
+        let source_route_subframe =
+            self.source_route_to(dst_addr, payload.len(), security_enable && self.nib.security_enabled);
         #[cfg(not(feature = "router"))]
         let source_route_subframe = None;
         let has_source_route = source_route_subframe.is_some();
@@ -4402,14 +4418,42 @@ impl<M: MacDriver> NwkLayer<M> {
         }
     }
 
-    /// The source route a concentrator sends `dst_addr` over: the path a
-    /// Route Record established, when it names at least one relay.
+    /// The source route a concentrator sends a `payload_len`-byte NSDU for
+    /// `dst_addr` over (`secured`: with NWK security): the path a Route
+    /// Record established, when it names at least one relay.
+    ///
+    /// A destination this node reaches directly (an end-device child, or a
+    /// neighbour with a link confirmed both ways,
+    /// [`neighbor::Entry::is_confirmed_direct_hop`]) is never source-routed:
+    /// a sleepy sensor that moved to this node keeps its old path in the
+    /// table until a Route Record replaces it, and the path would bypass the
+    /// indirect queue the frame must wait in. A path that would make the
+    /// frame longer than a MAC frame carries (`2 + 2n` bytes, R22 §3.3.1.9)
+    /// is left out for this frame, which then takes the routing table or
+    /// route discovery: a full-size NSDU is not refused by the MAC, and the
+    /// path, which is not broken, is kept.
     #[cfg(feature = "router")]
-    fn source_route_to(&self, dst_addr: ShortAddress) -> Option<SourceRoute> {
+    fn source_route_to(&self, dst_addr: ShortAddress, payload_len: usize, secured: bool) -> Option<SourceRoute> {
         if !self.concentrator.active {
             return None;
         }
+        if self.neighbors.find_by_short(dst_addr).is_some_and(neighbor::Entry::is_confirmed_direct_hop) {
+            return None;
+        }
         let relays = self.source_route_table.lookup(dst_addr).filter(|relays| !relays.is_empty())?;
+        let security_len = if secured { NWK_AUX_HEADER_LEN.saturating_add(NWK_MIC_LEN) } else { 0 };
+        let frame_len = NWK_BASE_HEADER_LEN
+            .saturating_add(relays.len().saturating_mul(2).saturating_add(2))
+            .saturating_add(security_len)
+            .saturating_add(payload_len);
+        if frame_len > MAX_NWK_FRAME_ON_AIR {
+            log::info!(
+                "[NWK] {payload_len} B to 0x{:04X} do not fit with its {}-relay source route: routed without it",
+                dst_addr.get(),
+                relays.len(),
+            );
+            return None;
+        }
         let relay_list = Vec::from_slice(relays).ok()?;
         let relay_count: u8 = relay_list.len().saturating_cast();
         Some(SourceRoute { relay_count, relay_index: relay_count.saturating_sub(1), relay_list })
@@ -6243,6 +6287,154 @@ mod tests {
         assert_eq!(concentrator.set_source_route(FAR, &[ShortAddress::BROADCAST]), Err(NwkStatus::InvalidParameter));
         let mut end_device = node(DeviceType::EndDevice, OUR_ADDR);
         assert_eq!(end_device.set_source_route(FAR, &[]), Err(NwkStatus::InvalidRequest));
+    }
+
+    /// A source route is left out of a frame it would make longer than a MAC
+    /// frame carries: the frame takes the routing table and the path stays
+    /// for shorter frames.
+    #[test]
+    #[cfg(feature = "router")]
+    fn a_source_route_too_long_for_the_frame_is_left_out() {
+        let mut concentrator = node(DeviceType::Coordinator, CONCENTRATOR);
+        concentrator.start_concentrator(ConcentratorType::HighRam, 60, 5);
+        assert_ok!(concentrator.set_source_route(FAR, &[NEXT_HOP, OUR_ADDR]));
+        // 8 header bytes, 6 for the two-relay subframe: 102 bytes fill 116.
+        let fits = [0xA5_u8; 102];
+        let too_long = [0x5A_u8; 103];
+        assert_ok!(block_on(concentrator.nlde_data_request(FAR, 5, &fits, false, true)));
+        assert_ok!(block_on(concentrator.nlde_data_request(FAR, 5, &too_long, false, true)));
+        let history = concentrator.mac.tx_history();
+        assert_eq!(history.len(), 2);
+        let (with_route, _) = assert_some!(NwkHeader::parse(&assert_some!(recorded_frame(&concentrator, 0))));
+        assert!(with_route.source_route.is_some());
+        assert_eq!(assert_some!(recorded_frame(&concentrator, 0)).len(), 116);
+        let without = assert_some!(recorded_frame(&concentrator, 1));
+        let (header, _) = assert_some!(NwkHeader::parse(&without));
+        assert!(header.source_route.is_none(), "too long with the path");
+        assert!(!header.frame_control.source_route());
+        assert_eq!(without.len(), 111);
+        assert_eq!(tx_short_dst(assert_some!(history.get(1))), Some(OUR_ADDR), "the routing table's next hop");
+        assert!(concentrator.source_route_table().lookup(FAR).is_some(), "the path is kept");
+        assert_eq!(concentrator.routing.next_hop(FAR), Some(OUR_ADDR), "and so is its route");
+    }
+
+    /// A secured frame counts its auxiliary header and MIC against the room
+    /// a source route needs.
+    #[test]
+    #[cfg(feature = "router")]
+    fn a_secured_frame_counts_its_security_overhead_against_the_source_route() {
+        let mut concentrator = secured_node(DeviceType::Coordinator, CONCENTRATOR, [0xC0; 8]);
+        concentrator.start_concentrator(ConcentratorType::HighRam, 60, 5);
+        assert_ok!(concentrator.set_source_route(FAR, &[NEXT_HOP, OUR_ADDR]));
+        // 8 + 6 + 14 + 4: 84 bytes fill 116.
+        assert_ok!(block_on(concentrator.nlde_data_request(FAR, 5, &[0x11; 84], true, true)));
+        assert_ok!(block_on(concentrator.nlde_data_request(FAR, 5, &[0x22; 85], true, true)));
+        let (fitting, _, _) = assert_some!(decrypt_recorded(&assert_some!(recorded_frame(&concentrator, 0))));
+        assert!(fitting.source_route.is_some());
+        let (longer, _, _) = assert_some!(decrypt_recorded(&assert_some!(recorded_frame(&concentrator, 1))));
+        assert!(longer.source_route.is_none());
+    }
+
+    /// A destination this concentrator reaches directly is never
+    /// source-routed: a sensor that moved to it as an end-device child waits
+    /// in the indirect queue instead of going to its old parent.
+    #[test]
+    #[cfg(feature = "router")]
+    fn a_direct_child_is_never_source_routed() {
+        let mut concentrator = node(DeviceType::Coordinator, CONCENTRATOR);
+        concentrator.nib.permit_joining = true;
+        concentrator.start_concentrator(ConcentratorType::HighRam, 60, 5);
+        let child =
+            assert_ok!(concentrator.handle_child_association([0xE7; 8], sleepy_end_device_capability().to_byte()));
+        // A path the host set before it learned of the move.
+        assert_ok!(concentrator.set_source_route(child, &[NEXT_HOP]));
+        assert_ok!(block_on(concentrator.nlde_data_request(child, 5, &[0x01], false, true)));
+        assert!(concentrator.mac.tx_history().is_empty(), "nothing goes to the old parent");
+        assert_eq!(concentrator.indirect.pending_count(child), 1, "the frame waits for the child's poll");
+    }
+
+    /// A device that becomes this node's child, by association or rejoin,
+    /// loses the source route it had behind its old parent.
+    #[test]
+    #[cfg(feature = "router")]
+    fn a_new_child_loses_its_old_source_route() {
+        let mut concentrator = node(DeviceType::Coordinator, CONCENTRATOR);
+        concentrator.nib.permit_joining = true;
+        assert_ok!(concentrator.set_source_route(FAR, &[NEXT_HOP]));
+        assert_eq!(
+            concentrator.handle_child_rejoin(FAR, [0xE8; 8], sleepy_end_device_capability().to_byte(), true),
+            Ok(FAR)
+        );
+        assert!(concentrator.source_route_table().lookup(FAR).is_none());
+
+        // A known child that rejoins.
+        assert_ok!(concentrator.set_source_route(FAR, &[NEXT_HOP]));
+        assert_eq!(
+            concentrator.handle_child_rejoin(FAR, [0xE8; 8], sleepy_end_device_capability().to_byte(), true),
+            Ok(FAR)
+        );
+        assert!(concentrator.source_route_table().lookup(FAR).is_none());
+
+        // An associating device given an address that had a path.
+        let mut other = node(DeviceType::Coordinator, CONCENTRATOR);
+        other.nib.permit_joining = true;
+        let child = assert_ok!(other.handle_child_association([0xE9; 8], 0x80));
+        assert_ok!(other.set_source_route(child, &[NEXT_HOP]));
+        assert_eq!(other.handle_child_association([0xE9; 8], 0x80), Ok(child));
+        assert!(other.source_route_table().lookup(child).is_none());
+    }
+
+    /// A parent's Update-Device about a join drops a source route whose last
+    /// relay is another router, and a "device left" from the parent the path
+    /// ends at drops that path.
+    #[test]
+    #[cfg(feature = "router")]
+    fn update_device_reports_drop_the_stale_source_route() {
+        let mut tc = node(DeviceType::Coordinator, ShortAddress::COORDINATOR);
+        tc.start_concentrator(ConcentratorType::HighRam, 60, 5);
+        neighbour_with_cost(&mut tc, PEER, 1);
+        neighbour_with_cost(&mut tc, NEXT_HOP, 1);
+
+        // The path through PEER survives PEER's own report.
+        assert_ok!(tc.set_source_route(BEHIND_PEER, &[PEER, NEXT_HOP]));
+        let _: bool = tc.note_device_joined_through(BEHIND_PEER, BEHIND_PEER_IEEE, PEER);
+        assert!(tc.source_route_table().lookup(BEHIND_PEER).is_some(), "it still ends at the parent");
+
+        // The device moved to NEXT_HOP.
+        assert!(tc.note_device_joined_through(BEHIND_PEER, BEHIND_PEER_IEEE, NEXT_HOP));
+        assert!(tc.source_route_table().lookup(BEHIND_PEER).is_none(), "the old path is dropped");
+        tc.mac.clear_tx_history();
+        assert_ok!(block_on(tc.nlde_data_request(BEHIND_PEER, 30, &[0x00], false, true)));
+        assert_eq!(tx_short_dst(assert_some!(tc.mac.tx_history().first())), Some(NEXT_HOP));
+        let (header, _) = assert_some!(tx_frame(assert_some!(tc.mac.tx_history().first())));
+        assert!(header.source_route.is_none());
+
+        // A departure reported by the parent the path ends at drops it; one
+        // from another router does not.
+        assert_ok!(tc.set_source_route(FAR, &[PEER]));
+        assert!(!tc.note_device_left_parent(FAR, NEXT_HOP));
+        assert!(tc.source_route_table().lookup(FAR).is_some());
+        assert!(tc.note_device_left_parent(FAR, PEER));
+        assert!(tc.source_route_table().lookup(FAR).is_none());
+    }
+
+    /// A NWK reset (leave, formation, restore) and a stopped concentrator
+    /// clear the source route table.
+    #[test]
+    #[cfg(feature = "router")]
+    fn reset_and_stop_concentrator_clear_the_source_routes() {
+        let mut concentrator = node(DeviceType::Coordinator, CONCENTRATOR);
+        concentrator.start_concentrator(ConcentratorType::HighRam, 60, 5);
+        assert_ok!(concentrator.set_source_route(FAR, &[NEXT_HOP]));
+        concentrator.stop_concentrator();
+        assert!(concentrator.source_route_table().is_empty());
+
+        concentrator.start_concentrator(ConcentratorType::HighRam, 60, 5);
+        assert_ok!(concentrator.set_source_route(FAR, &[NEXT_HOP]));
+        assert_ok!(concentrator.nlme_reset(true));
+        assert!(!concentrator.source_route_table().is_empty(), "a warm start keeps them");
+        assert_ok!(concentrator.nlme_reset(false));
+        assert!(concentrator.source_route_table().is_empty());
     }
 
     /// A route a host restores is used for the next frame to its
@@ -9236,6 +9428,26 @@ mod tests {
         assert_eq!(nwk.address_map().ieee_of(FAR), Some(ieee));
         assert_eq!(nwk.find_short_by_ieee(&ieee), Some(FAR));
         assert_eq!(nwk.find_ieee_by_short(FAR), Some(ieee));
+    }
+
+    #[test]
+    fn a_neighbour_of_unknown_ieee_names_no_extended_address() {
+        let mut nwk = node(DeviceType::Router, OUR_ADDR);
+        for unknown in [[0_u8; 8], [0xFF; 8]] {
+            nwk.update_neighbor_address(PEER, unknown);
+            assert_eq!(nwk.find_ieee_by_short(PEER), None, "{unknown:02X?} is no extended address");
+        }
+        nwk.update_neighbor_address(PEER, [0x33; 8]);
+        assert_eq!(nwk.find_ieee_by_short(PEER), Some([0x33; 8]));
+    }
+
+    #[test]
+    #[cfg(feature = "router")]
+    fn a_neighbour_of_unknown_ieee_defers_to_the_address_map() {
+        let mut nwk = node(DeviceType::Router, OUR_ADDR);
+        nwk.note_announced_address(FAR, [0x44; 8]);
+        nwk.update_neighbor_address(FAR, [0; 8]);
+        assert_eq!(nwk.find_ieee_by_short(FAR), Some([0x44; 8]));
     }
 
     #[test]

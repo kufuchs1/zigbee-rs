@@ -1229,6 +1229,9 @@ impl<M: MacDriver> NwkLayer<M> {
             self.neighbors.reset();
             self.address_map.clear();
             self.routing.clear();
+            self.source_route_table.clear();
+            #[cfg(feature = "adaptive-policy")]
+            self.mtorr.forget_history();
             self.security = security::Context::new();
             self.joined = false;
             self.pending_conflicts.clear();

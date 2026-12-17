@@ -237,6 +237,14 @@ impl SourceRouteTable {
         }
     }
 
+    /// Remove every source route.
+    #[inline]
+    pub fn clear(&mut self) {
+        for entry in &mut self.entries {
+            entry.active = false;
+        }
+    }
+
     /// Current age of a stored source route, in seconds.
     #[inline]
     #[must_use = "the age is only looked up"]
