@@ -39,10 +39,12 @@ use zigbee_types::ShortAddress;
 /// at once.
 pub const MAX_ROUTE_WAITS: usize = ncp_capacity_tier(0, 4, 2);
 
-/// The longest a frame waits for its route: within the 3 s a host
-/// (zigpy-bellows) waits for the outcome of a unicast to a mains-powered
-/// device, so the failure reaches it before it gives up on its own.
-pub const ROUTE_WAIT_MAX_US: u32 = 3_000_000;
+/// The longest a frame waits for its route.
+///
+/// Well within the 3 s a host (zigpy-bellows) waits for the outcome of a
+/// unicast to a mains-powered device, so the failure reaches it before it
+/// gives up on its own.
+pub const ROUTE_WAIT_MAX_US: u32 = 2_500_000;
 
 /// A unicast waiting for a route.
 #[derive(Debug, Clone)]

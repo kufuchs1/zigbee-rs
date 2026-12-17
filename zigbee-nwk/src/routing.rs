@@ -876,6 +876,25 @@ impl Table {
         }
     }
 
+    /// End the discovery `originator` started for `destination` once a
+    /// Route Reply answered it: the route it found is gone again (a Network
+    /// Status, a link failure, a forced rediscovery), and a frame for the
+    /// destination needs a new discovery instead of waiting out the
+    /// answered one's `nwkRouteDiscoveryTime`. Whether one was ended.
+    #[inline]
+    pub fn retire_answered_discovery(&mut self, originator: ShortAddress, destination: ShortAddress) -> bool {
+        let Some(discovery) = self.discoveries.iter_mut().find(|discovery| {
+            discovery.active
+                && discovery.originator == originator
+                && discovery.destination == destination
+                && discovery.residual_cost != 0xFF
+        }) else {
+            return false;
+        };
+        discovery.active = false;
+        true
+    }
+
     /// Tree routing: calculate next hop using `CSkip` algorithm.
     ///
     /// For tree topology, the next hop is either:

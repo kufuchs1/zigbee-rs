@@ -2217,6 +2217,11 @@ impl<M: MacDriver> NwkLayer<M> {
             return Err(status);
         }
 
+        // A discovery a Route Reply already answered found a route that is
+        // gone again: it is no reason to wait.
+        if self.routing.retire_answered_discovery(self.nib.network_address, dst_addr) {
+            log::debug!("[NWK] The route the last discovery for 0x{:04X} found is gone", dst_addr.get());
+        }
         if self.routing.has_active_discovery(dst_addr) {
             log::debug!("[NWK] Route discovery already underway for 0x{:04X}", dst_addr.get());
         } else {
@@ -5113,6 +5118,29 @@ mod tests {
             }
             assert_eq!(nwk.take_route_wait_failure(), None);
             assert_eq!(nwk.counters().route_wait_failures, 0);
+        }
+
+        /// A route that a discovery found and that is lost again within the
+        /// discovery's `nwkRouteDiscoveryTime` starts a new discovery: the
+        /// answered one is no reason to wait.
+        #[test]
+        fn a_lost_route_starts_a_new_discovery_while_the_answered_one_is_young() {
+            let mut nwk = coordinator();
+            assert_ok!(block_on(nwk.nlde_data_request_retrying(FAR, 30, &[0x01], false, true)));
+            let first = assert_some!(nwk.routing.discoveries().next()).request_id;
+            let replied = assert_some!(nwk.routing.find_discovery_for_mut(CONCENTRATOR, first));
+            replied.residual_cost = 2;
+            neighbour_with_cost(&mut nwk, NEXT_HOP, 1);
+            assert_ok!(nwk.routing.update_route(FAR, NEXT_HOP, 2));
+            block_on(nwk.process_pending_routing());
+            assert!(!nwk.holds_frame_for_route(FAR), "sent over the route found");
+
+            // A Network Status reports the route gone.
+            nwk.routing.remove(FAR);
+            nwk.mac.clear_tx_history();
+            assert_ok!(block_on(nwk.nlde_data_request_retrying(FAR, 30, &[0x02], false, true)));
+            assert_eq!(route_request_count(&nwk), Some(1), "a new discovery");
+            assert!(nwk.routing.discoveries().all(|discovery| discovery.request_id != first));
         }
 
         /// A plain request (no end-to-end acknowledgement) is not kept: its
