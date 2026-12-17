@@ -81,6 +81,7 @@ pub mod nwk_commands;
 pub mod poll_estimate;
 pub mod replay_drops;
 #[cfg(feature = "router")] pub mod retry;
+#[cfg(feature = "router")] pub mod route_wait;
 pub mod routing;
 pub mod security;
 
@@ -363,6 +364,9 @@ pub struct NwkCounters {
     pub retry_overflows:        u32,
     /// Route discoveries this device started (Route Requests originated).
     pub route_discoveries:      u32,
+    /// Unicasts that waited for a route discovery and were dropped without
+    /// a route (module `route_wait`).
+    pub route_wait_failures:    u32,
 }
 
 /// Progress counters of the last rejoin attempt, for diagnostics.
@@ -656,6 +660,9 @@ pub struct NwkLayer<M: MacDriver> {
     /// acknowledge them ([`retry`]).
     #[cfg(feature = "router")]
     retries: retry::RetryQueue,
+    /// Unicasts waiting for their route discovery ([`route_wait`]).
+    #[cfg(feature = "router")]
+    route_waits: route_wait::RouteWaits,
     /// The routing table.
     routing: routing::Table,
     /// Route requests already acted upon, keyed by originator and request ID.
@@ -1568,6 +1575,16 @@ impl<M: MacDriver> NwkLayer<M> {
         self.indirect.has_pending_kind(child, kind)
     }
 
+    /// Whether a frame for `destination` waits for its route discovery
+    /// (module `route_wait`); never in an image without one.
+    #[cfg(not(feature = "router"))]
+    #[inline]
+    #[must_use = "the queue is only queried"]
+    pub const fn holds_frame_for_route(&self, destination: ShortAddress) -> bool {
+        let _: ShortAddress = destination;
+        false
+    }
+
     /// Read-only access to the indirect frame queue.
     #[inline]
     pub const fn indirect_queue(&self) -> &indirect::Queue { &self.indirect }
@@ -1724,6 +1741,8 @@ impl<M: MacDriver> NwkLayer<M> {
             replay_drops: replay_drops::RecentDrops::new(),
             #[cfg(feature = "router")]
             retries: retry::RetryQueue::new(),
+            #[cfg(feature = "router")]
+            route_waits: route_wait::RouteWaits::new(),
             routing: routing::Table::new(),
             #[cfg(feature = "router")]
             rreq_records: routing::RreqRecordTable::new(),
@@ -2313,6 +2332,13 @@ impl<M: MacDriver> NwkLayer<M> {
         self.routing.update_route(destination, next_hop, path_cost).map_err(|_full| NwkStatus::RouteError)
     }
 
+    /// Whether a route discovery for `destination` is underway.
+    #[inline]
+    #[must_use = "the table is only queried"]
+    pub fn route_discovery_active(&self, destination: ShortAddress) -> bool {
+        self.routing.has_active_discovery(destination)
+    }
+
     /// Read-only access to the routing table.
     #[inline]
     pub const fn routing_table(&self) -> &routing::Table { &self.routing }
@@ -2648,6 +2674,12 @@ impl<M: MacDriver> NwkLayer<M> {
         heapless::Vec::new()
     }
 
+    /// The next destination whose frames waiting for a route were dropped
+    /// (module `route_wait`); never in an image without one.
+    #[cfg(not(feature = "router"))]
+    #[inline]
+    pub const fn take_route_wait_failure(&mut self) -> Option<ShortAddress> { None }
+
     /// Age the neighbour cache on a non-routing end device.
     ///
     /// A router ages the same table inside [`tick_router_maintenance`]; a
@@ -2944,6 +2976,8 @@ impl<M: MacDriver> NwkLayer<M> {
         write_field!(replay_drops, replay_drops::RecentDrops::new());
         #[cfg(feature = "router")]
         write_field!(retries, retry::RetryQueue::new());
+        #[cfg(feature = "router")]
+        write_field!(route_waits, route_wait::RouteWaits::new());
         let routing = field_ptr(slot, offset_of!(Self, routing), |layer: &Self| &layer.routing);
         // SAFETY: `slot` is valid, aligned storage for `Self` (the caller's
         // contract), so `routing` is valid and aligned for writes.

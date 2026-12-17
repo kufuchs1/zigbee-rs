@@ -614,6 +614,7 @@ impl<M: MacDriver> NwkLayer<M> {
         self.neighbors.reset();
         self.address_map.clear();
         self.routing.clear();
+        self.source_route_table.clear();
         // Conflict work belongs to the network being left: an address-conflict
         // announcement names an address this device no longer holds, and a
         // deferred PAN identifier switch would retune the radio away from
@@ -623,6 +624,7 @@ impl<M: MacDriver> NwkLayer<M> {
         {
             self.broadcast_tx.clear();
             self.retries.clear();
+            self.route_waits.clear();
         };
         self.pending_pan_id_update = None;
         self.pending_channel_change = None;
@@ -1239,6 +1241,7 @@ impl<M: MacDriver> NwkLayer<M> {
             {
                 self.broadcast_tx.clear();
                 self.retries.clear();
+                self.route_waits.clear();
             };
             self.pending_pan_id_update = None;
             self.pending_channel_change = None;

@@ -432,9 +432,11 @@ impl<M: MacDriver> NwkLayer<M> {
         #[cfg(feature = "router")]
         await_out_of_line!(self.service_broadcast_tx());
 
-        // Retransmit unicasts whose retry wait is over (`crate::retry`).
+        // Retransmit unicasts whose retry wait is over (`crate::retry`),
+        // send those whose route discovery succeeded and drop those whose
+        // discovery failed (`crate::route_wait`).
         #[cfg(feature = "router")]
-        await_out_of_line!(self.service_nwk_retries());
+        await_out_of_line!(self.service_waiting_unicasts());
 
         // Send link status if due
         if self.link_status.due {

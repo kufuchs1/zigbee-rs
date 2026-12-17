@@ -68,6 +68,11 @@ const MAX_NWK_FRAME_ON_AIR: usize = 116;
 #[cfg(feature = "router")]
 const NWK_BASE_HEADER_LEN: usize = 8;
 
+/// Largest NSDU a frame without IEEE addresses or source route carries in
+/// one MAC frame.
+#[cfg(feature = "router")]
+pub(crate) const MAX_NSDU_ON_AIR: usize = MAX_NWK_FRAME_ON_AIR - NWK_BASE_HEADER_LEN;
+
 /// The MIC of NWK security level 5 (ENC-MIC-32).
 #[cfg(feature = "router")]
 const NWK_MIC_LEN: usize = 4;
@@ -2196,11 +2201,16 @@ impl<M: MacDriver> NwkLayer<M> {
     /// buffered, so the request still fails rather than silently succeeding.
     /// End devices and non-routing builds keep the original error.
     #[cfg(feature = "router")]
+    /// A frame whose sender learns its outcome end to end (`waiting`: its
+    /// radius, NSDU and whether it asked for NWK security) waits for the
+    /// discovery ([`crate::route_wait`]) and is confirmed as accepted, with
+    /// handle 0: it has no NWK sequence number yet.
     async fn handle_unroutable_destination(
         &mut self,
         dst_addr: ShortAddress,
         discover_route: bool,
         status: NwkStatus,
+        waiting: Option<(u8, &[u8], bool)>,
     ) -> Result<DataConfirm, NwkStatus> {
         if !discover_route || !is_unicast_address(dst_addr) || !self.can_route() {
             log::warn!("[NWK] No route to 0x{:04X}: {:?}", dst_addr.get(), status);
@@ -2209,16 +2219,21 @@ impl<M: MacDriver> NwkLayer<M> {
 
         if self.routing.has_active_discovery(dst_addr) {
             log::debug!("[NWK] Route discovery already underway for 0x{:04X}", dst_addr.get());
-            return Err(NwkStatus::RouteDiscoveryFailed);
+        } else {
+            match self.discover_route(dst_addr).await {
+                Ok(request_id) => {
+                    log::info!("[NWK] No route to 0x{:04X}; started discovery (id={})", dst_addr.get(), request_id);
+                },
+                Err(error) => {
+                    log::warn!("[NWK] Route discovery for 0x{:04X} could not be started: {:?}", dst_addr.get(), error);
+                    return Err(NwkStatus::RouteDiscoveryFailed);
+                },
+            }
         }
-
-        match self.discover_route(dst_addr).await {
-            Ok(request_id) => {
-                log::info!("[NWK] No route to 0x{:04X}; started discovery (id={})", dst_addr.get(), request_id);
-            },
-            Err(error) => {
-                log::warn!("[NWK] Route discovery for 0x{:04X} could not be started: {:?}", dst_addr.get(), error);
-            },
+        if let Some((radius, payload, secured)) = waiting
+            && self.park_for_route(dst_addr, radius, payload, secured)
+        {
+            return Ok(DataConfirm { nsdu_handle: 0, status: NwkStatus::Success });
         }
         Err(NwkStatus::RouteDiscoveryFailed)
     }
@@ -2484,8 +2499,7 @@ impl<M: MacDriver> NwkLayer<M> {
         // attaching an empty subframe would put a relay count of zero on air
         // and force every receiver to fall back to its routing table anyway.
         #[cfg(feature = "router")]
-        let source_route_subframe =
-            self.source_route_to(dst_addr, payload.len(), security_enable && self.nib.security_enabled);
+        let source_route_subframe = self.source_route_to(dst_addr, payload.len(), security_enable);
         #[cfg(not(feature = "router"))]
         let source_route_subframe = None;
         let has_source_route = source_route_subframe.is_some();
@@ -2506,7 +2520,8 @@ impl<M: MacDriver> NwkLayer<M> {
             None => match self.resolve_next_hop(dst_addr) {
                 Ok(hop) => hop,
                 Err(status) => {
-                    return self.handle_unroutable_destination(dst_addr, discover_route, status).await;
+                    let waiting = retrying.then_some((radius, payload, security_enable));
+                    return self.handle_unroutable_destination(dst_addr, discover_route, status, waiting).await;
                 },
             },
         };
@@ -2859,7 +2874,7 @@ impl<M: MacDriver> NwkLayer<M> {
         if !has_source_route
             && discover_route
             && self.direct_hop_unconfirmed(dst_addr, next_hop)
-            && let Err(status) = self.handle_unroutable_destination(dst_addr, true, NwkStatus::RouteError).await
+            && let Err(status) = self.handle_unroutable_destination(dst_addr, true, NwkStatus::RouteError, None).await
         {
             log::debug!("[NWK] Direct hop to 0x{:04X} taken while discovery runs: {:?}", dst_addr.get(), status);
         }
@@ -4419,8 +4434,8 @@ impl<M: MacDriver> NwkLayer<M> {
     }
 
     /// The source route a concentrator sends a `payload_len`-byte NSDU for
-    /// `dst_addr` over (`secured`: with NWK security): the path a Route
-    /// Record established, when it names at least one relay.
+    /// `dst_addr` over (`secured`: the sender asked for NWK security): the path
+    /// a Route Record established, when it names at least one relay.
     ///
     /// A destination this node reaches directly (an end-device child, or a
     /// neighbour with a link confirmed both ways,
@@ -4441,7 +4456,8 @@ impl<M: MacDriver> NwkLayer<M> {
             return None;
         }
         let relays = self.source_route_table.lookup(dst_addr).filter(|relays| !relays.is_empty())?;
-        let security_len = if secured { NWK_AUX_HEADER_LEN.saturating_add(NWK_MIC_LEN) } else { 0 };
+        let security_len =
+            if secured && self.nib.security_enabled { NWK_AUX_HEADER_LEN.saturating_add(NWK_MIC_LEN) } else { 0 };
         let frame_len = NWK_BASE_HEADER_LEN
             .saturating_add(relays.len().saturating_mul(2).saturating_add(2))
             .saturating_add(security_len)
@@ -5029,6 +5045,177 @@ mod tests {
                 Err(NwkStatus::FrameNotBuffered),
                 "the queue is full"
             );
+        }
+    }
+
+    /// Unicasts waiting for their route discovery on the coordinator NCP
+    /// (`crate::route_wait`).
+    #[cfg(feature = "ncp-capacity")]
+    mod route_wait_queue {
+        use super::*;
+        use crate::route_wait::{MAX_ROUTE_WAITS, ROUTE_WAIT_MAX_US};
+
+        /// A coordinator without a route to `FAR`.
+        fn coordinator() -> NwkLayer<mock::Mac> {
+            let mut nwk = node(DeviceType::Coordinator, CONCENTRATOR);
+            nwk.nib.parent_address = ShortAddress::new(0xFFFF);
+            nwk
+        }
+
+        /// The data frames on air to `destination`, as (MAC destination,
+        /// NWK payload).
+        fn data_frames_to(
+            nwk: &NwkLayer<mock::Mac>,
+            destination: ShortAddress,
+        ) -> vec::Vec<(Option<ShortAddress>, vec::Vec<u8>)> {
+            nwk.mac
+                .tx_history()
+                .iter()
+                .filter_map(|record| {
+                    let bytes = record.payload.as_slice();
+                    let (header, consumed) = NwkHeader::parse(bytes)?;
+                    (header.frame_control.frame_type() == u8::from(NwkFrameType::Data)
+                        && header.dst_addr == destination)
+                        .then(|| (tx_short_dst(record), bytes.get(consumed..).unwrap_or_default().to_vec()))
+                })
+                .collect()
+        }
+
+        /// The field failure: the first host attempt to a device whose route
+        /// is gone failed at once while the discovery ran, and so did the
+        /// host's retries 0.1 s apart. Now the frame waits and goes out over
+        /// the route the discovery found.
+        #[test]
+        fn an_acknowledged_unicast_waits_for_its_route_and_goes_out_on_it() {
+            let mut nwk = coordinator();
+            let confirm = assert_ok!(block_on(nwk.nlde_data_request_retrying(FAR, 30, &[0x40, 0x41], false, true)));
+            assert_eq!(confirm.status, NwkStatus::Success, "accepted");
+            assert_eq!(route_request_count(&nwk), Some(1), "the discovery started");
+            assert!(nwk.holds_frame_for_route(FAR));
+            assert_eq!(data_frames_to(&nwk, FAR), [], "nothing goes out without a route");
+
+            // A second frame waits for the same discovery.
+            assert_ok!(block_on(nwk.nlde_data_request_retrying(FAR, 30, &[0x42], false, true)));
+            assert_eq!(route_request_count(&nwk), Some(1), "one discovery for both");
+            block_on(nwk.process_pending_routing());
+            assert!(nwk.holds_frame_for_route(FAR), "still no route");
+
+            // The Route Reply installs the route.
+            neighbour_with_cost(&mut nwk, NEXT_HOP, 1);
+            assert_ok!(nwk.routing.update_route(FAR, NEXT_HOP, 2));
+            block_on(nwk.process_pending_routing());
+            assert!(!nwk.holds_frame_for_route(FAR));
+            let sent = data_frames_to(&nwk, FAR);
+            assert_eq!(sent.len(), 2);
+            for (frame, expected) in sent.iter().zip([[0x40, 0x41].as_slice(), &[0x42]]) {
+                assert_eq!(frame.0, Some(NEXT_HOP));
+                assert_eq!(frame.1.as_slice(), expected);
+            }
+            assert_eq!(nwk.take_route_wait_failure(), None);
+            assert_eq!(nwk.counters().route_wait_failures, 0);
+        }
+
+        /// A plain request (no end-to-end acknowledgement) is not kept: its
+        /// sender learns from the confirm.
+        #[test]
+        fn a_plain_unicast_without_route_fails_at_once() {
+            let mut nwk = coordinator();
+            assert_eq!(
+                block_on(nwk.nlde_data_request(FAR, 30, &[0x01], false, true)).err(),
+                Some(NwkStatus::RouteDiscoveryFailed)
+            );
+            assert!(!nwk.holds_frame_for_route(FAR));
+            assert!(nwk.routing.has_active_discovery(FAR));
+        }
+
+        /// A frame whose route is not found within `ROUTE_WAIT_MAX_US` is
+        /// dropped and its destination reported once.
+        #[test]
+        fn a_frame_without_a_route_in_time_is_dropped_and_reported_once() {
+            let mut nwk = coordinator();
+            assert_ok!(block_on(nwk.nlde_data_request_retrying(FAR, 30, &[0x01], false, true)));
+            pass_time(&mut nwk, ROUTE_WAIT_MAX_US - 1);
+            block_on(nwk.process_pending_routing());
+            assert!(nwk.holds_frame_for_route(FAR), "it still waits");
+            pass_time(&mut nwk, 1);
+            block_on(nwk.process_pending_routing());
+            assert!(!nwk.holds_frame_for_route(FAR));
+            assert_eq!(nwk.take_route_wait_failure(), Some(FAR));
+            assert_eq!(nwk.take_route_wait_failure(), None, "reported once");
+            assert_eq!(nwk.counters().route_wait_failures, 1);
+            assert_eq!(data_frames_to(&nwk, FAR), []);
+        }
+
+        /// A discovery that ends without a route drops the frames that waited
+        /// for it at once.
+        #[test]
+        fn a_failed_discovery_drops_the_waiting_frames() {
+            let mut nwk = coordinator();
+            assert_ok!(block_on(nwk.nlde_data_request_retrying(FAR, 30, &[0x01], false, true)));
+            assert_ok!(block_on(nwk.nlde_data_request_retrying(FAR, 30, &[0x02], false, true)));
+            let request_id = assert_some!(nwk.routing.discoveries().next()).request_id;
+            nwk.routing.fail_discovery_for(CONCENTRATOR, request_id);
+            block_on(nwk.process_pending_routing());
+            assert_eq!(nwk.route_waits.len(), 0);
+            assert_eq!(nwk.take_route_wait_failure(), Some(FAR));
+            assert_eq!(nwk.take_route_wait_failure(), None, "one report per destination");
+            assert_eq!(nwk.counters().route_wait_failures, 2);
+        }
+
+        /// The queue is bounded: a frame it cannot keep fails as without it,
+        /// and the discovery stands.
+        #[test]
+        fn a_full_queue_refuses_the_next_frame() {
+            let mut nwk = coordinator();
+            for index in 0..MAX_ROUTE_WAITS {
+                let destination = ShortAddress::new(0x5000 + index.truncate::<u16>());
+                assert_ok!(block_on(nwk.nlde_data_request_retrying(destination, 30, &[0x01], false, true)));
+            }
+            assert_eq!(
+                block_on(nwk.nlde_data_request_retrying(FAR, 30, &[0x01], false, true)).err(),
+                Some(NwkStatus::RouteDiscoveryFailed)
+            );
+            assert!(nwk.routing.has_active_discovery(FAR));
+            assert!(!nwk.holds_frame_for_route(FAR));
+        }
+
+        /// Leaving drops the waiting frames.
+        #[test]
+        fn a_reset_drops_the_waiting_frames() {
+            let mut nwk = coordinator();
+            assert_ok!(block_on(nwk.nlde_data_request_retrying(FAR, 30, &[0x01], false, true)));
+            assert_ok!(nwk.nlme_reset(false));
+            assert!(!nwk.holds_frame_for_route(FAR));
+        }
+
+        /// A forced route discovery drops the route and the source route, so
+        /// the next frame waits for a new route; a direct child and a
+        /// many-to-one route keep theirs.
+        #[test]
+        fn a_forced_route_discovery_drops_the_route_and_the_frame_waits() {
+            let mut nwk = coordinator();
+            neighbour_with_cost(&mut nwk, NEXT_HOP, 1);
+            nwk.start_concentrator(ConcentratorType::HighRam, 60, 5);
+            assert_ok!(nwk.set_source_route(FAR, &[NEXT_HOP]));
+            nwk.force_route_discovery(FAR);
+            assert_eq!(nwk.routing.next_hop(FAR), None);
+            assert!(nwk.source_route_table().lookup(FAR).is_none());
+            nwk.mac.clear_tx_history();
+            assert_ok!(block_on(nwk.nlde_data_request_retrying(FAR, 30, &[0x01], false, true)));
+            assert_eq!(route_request_count(&nwk), Some(1));
+            assert!(nwk.holds_frame_for_route(FAR));
+
+            nwk.nib.permit_joining = true;
+            let child = assert_ok!(nwk.handle_child_association([0xE7; 8], 0x80));
+            nwk.force_route_discovery(child);
+            nwk.mac.clear_tx_history();
+            assert_ok!(block_on(nwk.nlde_data_request_retrying(child, 30, &[0x02], false, true)));
+            assert_eq!(nwk.indirect.pending_count(child), 1, "a sleepy child of ours gets it at its next poll");
+            assert!(!nwk.holds_frame_for_route(child));
+
+            assert_ok!(nwk.routing.update_route_many_to_one(PEER, NEXT_HOP, 2, ConcentratorType::HighRam));
+            nwk.force_route_discovery(PEER);
+            assert_eq!(nwk.routing.next_hop(PEER), Some(NEXT_HOP), "a many-to-one route stays");
         }
     }
 
