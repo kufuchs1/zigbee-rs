@@ -536,7 +536,21 @@ impl Mac {
     pub const fn transaction_persistence_time(&self) -> u16 { self.transaction_persistence }
 
     /// MCPS-DATA: record the frame, or fail it while failures are pending.
+    ///
+    /// A payload whose MAC frame does not fit a PSDU is refused with
+    /// [`MacError::FrameTooLong`], as the radio MAC refuses it.
     fn transmit(&mut self, req: &McpsDataRequest<'_>) -> Result<McpsDataConfirm, MacError> {
+        frames::build_data_frame(&frames::DataFrame {
+            ack_request:   req.tx_options.ack_tx(),
+            dst_address:   &req.dst_address,
+            frame_pending: req.tx_options.frame_pending(),
+            own_extended:  &self.ieee_address,
+            own_short:     self.short_address,
+            payload:       req.payload,
+            sequence:      self.dsn,
+            src_addr_mode: req.src_addr_mode,
+        })
+        .or(Err(MacError::FrameTooLong))?;
         let payload = MacFrame::from_slice(req.payload).ok_or(MacError::FrameTooLong)?;
         let ack_requested = req.tx_options.ack_tx();
         if let Some(remaining) = self.tx_failures.checked_sub(1) {

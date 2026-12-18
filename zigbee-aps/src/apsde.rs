@@ -8253,6 +8253,39 @@ mod tests {
         assert_eq!(u16::from_le_bytes([*assert_some!(frame.get(4)), *assert_some!(frame.get(5))]), LOCAL_SHORT.get());
     }
 
+    /// An 82-byte ASDU fills a NWK-secured unicast's MAC frame. A group
+    /// frame's APS header is one byte longer, and APS security adds its
+    /// auxiliary header and MIC, so the same ASDU does not fit those: they
+    /// are refused with `ASDU_TOO_LONG` and nothing goes on air.
+    #[test]
+    #[cfg(feature = "router")]
+    fn an_asdu_too_long_for_its_frame_is_refused() {
+        let (mut aps, _) = assert_some!(secured_unicast_node(0x1000));
+        let asdu = [0x5A_u8; 82];
+        let plain = |mode, address, dst_endpoint| DataRequest {
+            dst_addr_mode: mode,
+            dst_address: address,
+            dst_endpoint,
+            profile_id: 0x0104,
+            cluster_id: 0x0006,
+            src_endpoint: 0x01,
+            payload: &asdu,
+            tx_options: ApsTxOptions::new().with_use_nwk_key(true),
+            radius: 0,
+            alias_src_addr: None,
+            alias_seq: None,
+        };
+        let unicast = plain(ApsAddressMode::Short, ApsAddress::Short(CHILD_SHORT), 0x01);
+        assert_ok!(block_on(aps.apsde_data_request(&unicast)));
+        assert_eq!(assert_some!(aps.nwk().mac().tx_history().first()).payload.len(), 116, "a full MAC frame");
+
+        let group = plain(ApsAddressMode::Group, ApsAddress::Group(0x0B84), 0xFF);
+        assert_eq!(block_on(aps.apsde_data_request(&group)).err(), Some(ApsStatus::AsduTooLong));
+        let secured = secured_request(ApsAddressMode::Short, ApsAddress::Short(CHILD_SHORT), &asdu);
+        assert_eq!(block_on(aps.apsde_data_request(&secured)).err(), Some(ApsStatus::AsduTooLong));
+        assert_eq!(aps.nwk().mac().tx_history().len(), 1, "nothing more on air");
+    }
+
     /// Finding F8: APS security is end-to-end with a pairwise key and is
     /// never applied to group or broadcast frames (R22 §4.4.1).
     #[test]
