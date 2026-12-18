@@ -156,7 +156,7 @@ use zigbee_bdb::{
 #[cfg(feature = "ncp-capacity")]
 use zigbee_crypto::key_fingerprint;
 use zigbee_mac::MacDriver;
-use zigbee_nwk::{DeviceType, NwkStatus};
+use zigbee_nwk::{DeviceType, NwkStatus, nlde::SecuredOrigin};
 use zigbee_types::{IeeeAddress, ShortAddress};
 
 /// Frame counter values reserved durably at once for an APS key (and for
@@ -168,7 +168,8 @@ const MICROS_PER_SECOND: u64 = 1_000_000;
 const INITIAL_NETWORK_KEY_RETRY_US: u32 = 5_000_000;
 /// Network-key transports a new admission gets before the Trust Center
 /// removes it ([`KeyAttempt`]): the device has not proved the key
-/// (`Device_annce`, an APS-secured command) [`INITIAL_NETWORK_KEY_RETRY_US`]
+/// (`Device_annce`, an APS-secured command, an NWK-secured frame it
+/// originated, heard directly or relayed) [`INITIAL_NETWORK_KEY_RETRY_US`]
 /// after the last one (at 0, 5 and 10 s, removed at 15 s:
 /// `bdbTrustCenterNodeJoinTimeout`'s default).
 const MAX_INITIAL_NETWORK_KEY_DELIVERIES: u8 = 3;
@@ -590,22 +591,28 @@ impl HostEvents {
 /// join, of a device the Trust Center had no record of, or only the
 /// provisioned key of a device that never joined) gets
 /// [`MAX_INITIAL_NETWORK_KEY_DELIVERIES`] transports; one that has not
-/// proved the key by then (no announcement, no NWK-secured frame of its own
-/// heard: a wrong install-code key, a device that went away) is removed
+/// proved the key by then (no announcement, no NWK-secured frame it
+/// originated: a wrong install-code key, a device that went away) is removed
 /// ([`TrustCenterRuntime::resume_network_key`]) instead of being sent the key
-/// every [`INITIAL_NETWORK_KEY_RETRY_US`] for good. A device the Trust Center
+/// every [`INITIAL_NETWORK_KEY_RETRY_US`] for good. One that proved it
+/// ([`Self::prove`]: an NWK-secured frame it originated,
+/// [`TrustCenterRuntime::note_secured_origin`], heard directly or relayed by a
+/// router, or a replay floor recorded for it under the active key) is sent the
+/// key no more and never removed for it; its intent stays open until it
+/// announces itself (or asks for a link key). A device the Trust Center
 /// already knew, and every rejoin (a member's Trust Center rejoin, a
 /// restored or legacy device without a record), is never removed for it,
-/// nor is a delivery that a reboot interrupted: the count is not kept across
-/// a reboot.
+/// nor is a delivery that a reboot interrupted: neither the count nor the
+/// proof is kept across a reboot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct KeyAttempt {
     /// The device.
     address: IeeeAddress,
     /// The monotonic time of the last transport in µs, rounded down to
     /// [`KeyAttempt::TIME_MASK`]; the low bits hold the transports so far
-    /// ([`KeyAttempt::COUNT_MASK`]) and whether the count bounds them
-    /// ([`KeyAttempt::BOUNDED`]).
+    /// ([`KeyAttempt::COUNT_MASK`]), whether the count bounds them
+    /// ([`KeyAttempt::BOUNDED`]) and whether the device proved the key
+    /// ([`KeyAttempt::PROVED`]).
     packed:  u32,
 }
 
@@ -614,8 +621,10 @@ impl KeyAttempt {
     const BOUNDED: u32 = 0x8;
     /// The bits of the transport count (saturating at 7).
     const COUNT_MASK: u32 = 0x7;
-    /// The bits of the time (16 µs steps: far below the retry interval).
-    const TIME_MASK: u32 = !0xF;
+    /// The flag of a new admission that proved the key.
+    const PROVED: u32 = 0x10;
+    /// The bits of the time (32 µs steps: far below the retry interval).
+    const TIME_MASK: u32 = !0x1F;
 
     /// Whether the count bounds the transports.
     const fn bounded(self) -> bool { self.packed & Self::BOUNDED != 0 }
@@ -636,14 +645,18 @@ impl KeyAttempt {
     /// A new admission of `address`, not sent the key yet.
     const fn new_admission(address: IeeeAddress) -> Self { Self { address, packed: Self::BOUNDED } }
 
+    /// The device proved that it holds the network key: no more transports,
+    /// no removal.
+    const fn prove(&mut self) { self.packed |= Self::PROVED; }
+
+    /// Whether the device proved that it holds the network key.
+    const fn proved(self) -> bool { self.packed & Self::PROVED != 0 }
+
     /// The transport at `now_us`: one more counted.
     const fn record(&mut self, now_us: u32) {
         let count = (self.packed & Self::COUNT_MASK).saturating_add(1).min(Self::COUNT_MASK);
         self.packed = now_us & Self::TIME_MASK | self.packed & Self::BOUNDED | count;
     }
-
-    /// Drop the bound: the transports go on unbounded.
-    const fn release(&mut self) { self.packed &= !Self::BOUNDED; }
 
     /// The first transport to `address` (after a reboot, or of a device the
     /// Trust Center already knew), at `now_us`: not bounded.
@@ -733,7 +746,9 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     /// durable state has no record, or only the key provisioned for it
     /// before it ever joined, starts one; a device that associates again
     /// while its earlier admission is still unproven keeps its count (the
-    /// key is due at once). `None` for a device the Trust Center already
+    /// key is due at once), one whose earlier admission proved the key
+    /// starts over (the association shows it lost the key, as a factory
+    /// reset does). `None` for a device the Trust Center already
     /// knew, and for every rejoin: a Trust Center rejoin without a record is
     /// a member of a restored network (the key the restored root derives,
     /// [`Self::prepare_rejoin_key`]) or a legacy device on the global key,
@@ -745,7 +760,7 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         if let Some(earlier) =
             self.initial_key_attempts.iter().find(|attempt| attempt.address == address && attempt.bounded())
         {
-            return Some(earlier.due(now_us));
+            return Some(if earlier.proved() { KeyAttempt::new_admission(address) } else { earlier.due(now_us) });
         }
         live_ref(&self.state, self.live)
             .and_then(|state| state.device(&address))
@@ -2442,6 +2457,60 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         }
     }
 
+    /// Note the originator of a frame the coordinator authenticated under
+    /// the active network key ([`zigbee_nwk::NwkLayer::take_secured_origin`],
+    /// once per received frame): a new admission awaiting its first use of the
+    /// key ([`KeyAttempt`]) that originated it holds the key. It is sent the
+    /// key no more and is not removed, also when its announcement was lost
+    /// and the coordinator hears it only through a router. RAM only: nothing
+    /// is stored, the intent stays open until the device announces itself.
+    ///
+    /// The frame names the device by the short address its admission reported
+    /// (the association's Update-Device), never by another, and by its IEEE
+    /// address where the frame carries one (the auxiliary header of a frame it
+    /// secured itself, the extended source of a relayed one): a frame that
+    /// names another IEEE address proves nothing for it, and neither does one
+    /// without an IEEE address when the coordinator maps that short address to
+    /// another device. A frame received before the admission never counts (each
+    /// frame is noted as it arrives, before the events it raises are handled).
+    /// Not ruled out: a frame without an extended source from another device at
+    /// the same short address that the coordinator does not know of (an
+    /// undetected conflict), or one a router delivers late from the device's
+    /// earlier membership at the same address. NWK security is hop by hop, so a
+    /// relayed frame proves the key as far as the relaying routers are trusted:
+    /// a router holds the network key and could forge the NWK source, as it
+    /// could forge the `Device_annce` it relays.
+    #[inline]
+    pub fn note_secured_origin<M>(&mut self, device: &ZigbeeDevice<M>, origin: SecuredOrigin)
+    where
+        M: MacDriver,
+    {
+        // Called for every secured frame: nothing to look up while no new
+        // admission awaits its proof (the common case).
+        if !self.initial_key_attempts.iter().any(|attempt| attempt.bounded() && !attempt.proved()) {
+            return;
+        }
+        let Some(state) = live_ref(&self.state, self.live) else {
+            return;
+        };
+        let mapped = device.aps().nwk().find_ieee_by_short(origin.short);
+        for attempt in self.initial_key_attempts.iter_mut().filter(|attempt| attempt.bounded() && !attempt.proved()) {
+            let address = attempt.address;
+            let named = origin.ieee.map_or_else(|| mapped.is_none_or(|known| known == address), |ieee| ieee == address);
+            if named
+                && state.device(&address).is_some_and(|stored| {
+                    stored.network_key_pending && !stored.removal_pending && stored.device.short_address == origin.short
+                })
+            {
+                attempt.prove();
+                log::info!(
+                    "[TC] {address:02X?} used the network key ({} frame): no more network-key transports",
+                    if origin.relayed { "a relayed" } else { "its own" }
+                );
+            }
+        }
+    }
+
     /// The highest global outgoing APS counter any key may have used: the
     /// live state, or (closed runtime) the journal read in place into the
     /// state buffer, which stays closed. A caller that wipes and installs a
@@ -3327,22 +3396,25 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
         // this intent; neither a cached neighbor nor a MAC poll proves receipt.
         let now = device.mac().monotonic_micros();
         let previous = self.initial_key_attempts.iter().find(|attempt| attempt.address == address).copied();
-        if previous.is_some_and(|sent| sent.waits(now)) {
+        // A new admission that proved the key (its announcement was lost)
+        // needs no more transports.
+        if previous.is_some_and(|sent| sent.proved() || sent.waits(now)) {
             return Ok(());
         }
         if previous.is_some_and(|sent| sent.bounded() && sent.deliveries() >= MAX_INITIAL_NETWORK_KEY_DELIVERIES) {
             if !used_network_key(device, address) {
                 return self.remove_unproven_admission(device, address, &stored).await;
             }
-            // Its announcement was lost, but the device holds the key: it
-            // keeps being sent it until it announces, as a member is.
+            // A frame it secured itself left a replay floor, though no
+            // originator note reached the Trust Center
+            // ([`Self::note_secured_origin`]): it holds the key as well.
             log::info!(
-                "[TC] {address:02X?} sent NWK-secured frames but no announcement: the network key is resent \
-                 without a bound"
+                "[TC] {address:02X?} sent NWK-secured frames but no announcement: the network key is not resent"
             );
             if let Some(attempt) = self.initial_key_attempts.iter_mut().find(|attempt| attempt.address == address) {
-                attempt.release();
+                attempt.prove();
             }
+            return Ok(());
         }
         self.ensure_counter_available(device, address)?;
         let network_key = device.aps().nwk().security().active_key().cloned().ok_or(Error::MissingNetworkKey)?;
@@ -4437,9 +4509,11 @@ where
 /// Whether `address` sent an NWK frame this coordinator authenticated under
 /// the active network key since its admission dropped its replay floors
 /// ([`forget_earlier_nwk_floor`]): it holds the network key, even if its
-/// announcement was lost. Only a frame heard from the device itself counts:
-/// NWK security is hop by hop, so one a router relayed carries the router's
-/// address and counter, not the device's.
+/// announcement was lost. Only a frame heard from the device itself leaves
+/// one: NWK security is hop by hop, so one a router relayed carries the
+/// router's address and counter, not the device's (such a frame proves the
+/// key through its NWK source instead,
+/// [`TrustCenterRuntime::note_secured_origin`]).
 fn used_network_key<M>(device: &ZigbeeDevice<M>, address: IeeeAddress) -> bool
 where
     M: MacDriver,
@@ -5540,9 +5614,9 @@ mod tests {
     }
 
     /// A new admission whose announcement was lost but which sent a frame
-    /// the coordinator authenticated under the network key (it holds the
-    /// key) is not removed once its three transports are spent: it keeps
-    /// being sent the key until it announces itself.
+    /// the coordinator authenticated under the network key (a replay floor
+    /// of its own: it holds the key) is not removed once its three
+    /// transports are spent, nor sent the key again.
     #[test]
     fn a_new_admission_that_used_the_network_key_is_not_removed() {
         let (mut device, _) = coordinator_with_security_store();
@@ -5563,19 +5637,140 @@ mod tests {
         assert_eq!(device.mac().tx_history().len(), 1, "the third transport, at 10 s");
         device.mac_mut().clear_tx_history();
         run_seconds(&mut runtime, &mut device, 30);
-        assert_eq!(
-            device.mac().tx_history().len(),
-            6,
-            "spent at 15 s, then sent at 15, 20, ..., 40 s: no Remove-Device"
-        );
+        assert!(device.mac().tx_history().is_empty(), "spent at 15 s: neither a key nor a Remove-Device");
         #[cfg(feature = "host-passthrough")]
         assert_no_removal_told(&mut runtime);
         let stored = assert_some!(stored_device(runtime.store_mut(), CHILD_B));
         assert!(stored.network_key_pending && !stored.removal_pending);
         assert_ok!(runtime.handle_device_announce(&device, CHILD_B, child, 0x80));
+        assert!(!assert_some!(stored_device(runtime.store_mut(), CHILD_B)).network_key_pending, "announced");
+    }
+
+    /// `CHILD_B`, a new admission behind the router `CHILD_A` at `child`,
+    /// reported and sent the key once; the transmissions are cleared.
+    fn admit_behind_router<S>(
+        runtime: &mut TrustCenterRuntime<S>,
+        device: &mut ZigbeeDevice<mock::Mac>,
+        child: ShortAddress,
+    ) where
+        S: TrustCenterDeviceStore,
+    {
+        let parent = assert_some!(add_child(device, CHILD_A));
+        assert_ok!(block_on(runtime.initialize(device)));
+        join(runtime, device, CHILD_A, parent);
+        #[cfg(feature = "host-passthrough")]
+        while runtime.take_host_event().is_some() {}
         device.mac_mut().clear_tx_history();
+        report_through_router(runtime, device, child, ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin);
+        assert_eq!(device.mac().tx_history().len(), 1, "the first tunnelled key");
+        device.mac_mut().clear_tx_history();
+    }
+
+    /// `CHILD_B`'s new admission, unproven, is removed at 15 s: the
+    /// transports at 5 and 10 s, then the Remove-Device to its parent.
+    fn assert_removed_at_15_s<S>(runtime: &mut TrustCenterRuntime<S>, device: &mut ZigbeeDevice<mock::Mac>, from: u32)
+    where
+        S: TrustCenterDeviceStore,
+    {
+        run_seconds(runtime, device, 15_u32.saturating_sub(from));
+        assert_eq!(device.mac().tx_history().len(), 3, "the keys at 5 and 10 s, the Remove-Device at 15 s");
+        assert!(assert_some!(stored_device(runtime.store_mut(), CHILD_B)).removal_pending, "removed");
+    }
+
+    /// The owner's case: a new admission behind a router whose
+    /// announcement was lost and which the coordinator hears only through
+    /// that router (NWK security is hop by hop: no replay floor of its own).
+    /// Its application traffic, NWK-secured under the network key, arrives
+    /// relayed with its short address as the NWK source (as a Route Record
+    /// or a Request-Key would): it holds the key. It is sent the key no more
+    /// and is not removed; its announcement closes the intent later.
+    #[test]
+    fn a_new_admission_whose_relayed_frames_arrive_is_kept() {
+        let (mut device, _) = coordinator_with_security_store();
+        lenient(&mut device);
+        let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
+        let child = ShortAddress::new(0x23D9);
+        admit_behind_router(&mut runtime, &mut device, child);
+        run_seconds(&mut runtime, &mut device, 7);
+        assert_eq!(device.mac().tx_history().len(), 1, "the second transport, at 5 s");
+        assert!(!used_network_key(&device, CHILD_B), "no frame heard from the device itself");
+
+        runtime.note_secured_origin(&device, SecuredOrigin::new(child, None, true));
+        device.mac_mut().clear_tx_history();
+        run_seconds(&mut runtime, &mut device, 40);
+        assert!(device.mac().tx_history().is_empty(), "neither a key nor a Remove-Device");
+        #[cfg(feature = "host-passthrough")]
+        assert_no_removal_told(&mut runtime);
+        let stored = assert_some!(stored_device(runtime.store_mut(), CHILD_B));
+        assert!(stored.network_key_pending && !stored.removal_pending, "admitted, the intent open");
+        assert!(runtime.table().device(&CHILD_B).is_some());
+
+        assert_ok!(runtime.handle_device_announce(&device, CHILD_B, child, 0x80));
+        assert!(!assert_some!(stored_device(runtime.store_mut(), CHILD_B)).network_key_pending, "announced");
+    }
+
+    /// A relayed frame proves the key of the device it names, and only
+    /// that: one from another short address, one whose extended source names
+    /// another device, one sent before the admission and one from a short
+    /// address the coordinator maps to another device leave the new admission
+    /// unproven, and it is removed at 15 s.
+    #[test]
+    fn relayed_frames_of_another_source_do_not_prove_a_new_admission() {
+        let (mut device, _) = coordinator_with_security_store();
+        lenient(&mut device);
+        let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
+        let child = ShortAddress::new(0x23D9);
+        runtime.note_secured_origin(&device, SecuredOrigin::new(child, None, true));
+        admit_behind_router(&mut runtime, &mut device, child);
+        runtime.note_secured_origin(&device, SecuredOrigin::new(ShortAddress::new(0x23DA), None, true));
+        runtime.note_secured_origin(&device, SecuredOrigin::new(ShortAddress::new(0x23DA), Some(CHILD_B), true));
+        runtime.note_secured_origin(&device, SecuredOrigin::new(child, Some([0x99; 8]), true));
+        runtime.note_secured_origin(&device, SecuredOrigin::new(child, Some(CHILD_A), false));
+        assert_removed_at_15_s(&mut runtime, &mut device, 0);
+    }
+
+    /// The extended source of a relayed frame names its originator: the
+    /// device's own proves its key; a short address the coordinator now maps
+    /// to another device (a conflict) proves nothing without one.
+    #[test]
+    fn an_extended_source_names_the_device_a_relayed_frame_proves() {
+        let (mut device, _) = coordinator_with_security_store();
+        lenient(&mut device);
+        let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
+        let child = ShortAddress::new(0x23D9);
+        admit_behind_router(&mut runtime, &mut device, child);
+        let parent = assert_some!(device.aps().nwk().find_short_by_ieee(&CHILD_A));
+        device.aps_mut().nwk_mut().note_device_joined_through(child, [0x99; 8], parent);
+        runtime.note_secured_origin(&device, SecuredOrigin::new(child, None, true));
+        run_seconds(&mut runtime, &mut device, 6);
+        assert_eq!(device.mac().tx_history().len(), 1, "unproven: the second transport, at 5 s");
+
+        runtime.note_secured_origin(&device, SecuredOrigin::new(child, Some(CHILD_B), true));
+        device.mac_mut().clear_tx_history();
+        run_seconds(&mut runtime, &mut device, 30);
+        assert!(device.mac().tx_history().is_empty(), "proved by its extended source: no key, no removal");
+        assert!(!assert_some!(stored_device(runtime.store_mut(), CHILD_B)).removal_pending);
+    }
+
+    /// A proved new admission that associates again (a factory reset: it
+    /// lost the key) starts over: the key at once, three transports, and
+    /// removed at 15 s if it does not prove the key again.
+    #[test]
+    fn a_proved_admission_that_associates_again_starts_over() {
+        let (mut device, _) = coordinator_with_security_store();
+        lenient(&mut device);
+        let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
+        let child = ShortAddress::new(0x23D9);
+        admit_behind_router(&mut runtime, &mut device, child);
+        run_seconds(&mut runtime, &mut device, 12);
+        runtime.note_secured_origin(&device, SecuredOrigin::new(child, None, true));
         run_seconds(&mut runtime, &mut device, 10);
-        assert!(device.mac().tx_history().is_empty(), "announced: no more transports");
+        device.mac_mut().clear_tx_history();
+
+        report_through_router(&mut runtime, &mut device, child, ApsUpdateDeviceStatus::StandardDeviceUnsecuredJoin);
+        assert_eq!(device.mac().tx_history().len(), 1, "the key at once");
+        device.mac_mut().clear_tx_history();
+        assert_removed_at_15_s(&mut runtime, &mut device, 0);
     }
 
     /// The host was told of no removal.

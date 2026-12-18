@@ -213,6 +213,51 @@ impl NwkIndication<'_> {
     }
 }
 
+/// The originator of an NWK-secured frame this device authenticated under its
+/// active network key, as the frame names it; collected with
+/// [`NwkLayer::take_secured_origin`](crate::NwkLayer::take_secured_origin).
+///
+/// NWK security is hop by hop: the auxiliary header names the device that
+/// transmitted the frame last and counts its frames, while the NWK header
+/// keeps the originator's short address (and its IEEE address when the
+/// extended-source bit is set) from hop to hop. A router relays a secured
+/// frame only after it authenticated the frame under a network key it holds
+/// and secures it again with its own counter, so a relayed frame shows that
+/// its originator holds the network key as far as the relaying routers are
+/// trusted (they hold the key too and could forge the NWK source, as they
+/// could forge a relayed `Device_annce`).
+///
+/// Every authenticated frame counts: data and commands, for this device,
+/// broadcast, or relayed by it. An unsecured frame never does, nor one that
+/// was dropped (a replay, an address conflict).
+#[cfg(feature = "router")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SecuredOrigin {
+    /// The originator's IEEE address, if the frame names it: of a frame
+    /// heard from its originator, the auxiliary header's source (the device
+    /// that secured it; such a frame whose extended source names another
+    /// device is not reported); of a relayed frame, the NWK header's extended
+    /// source, if present.
+    pub ieee:    Option<IeeeAddress>,
+    /// Whether a router relayed the frame (the MAC transmitter was not its
+    /// NWK source).
+    pub relayed: bool,
+    /// The originator's short address (the NWK source).
+    pub short:   ShortAddress,
+}
+
+#[cfg(feature = "router")]
+impl SecuredOrigin {
+    /// The originator `short` (`ieee`, if the frame names it) of a frame
+    /// heard from it (`relayed` false) or relayed to this device.
+    #[inline]
+    #[must_use = "the origin is only built"]
+    pub const fn new(short: ShortAddress, ieee: Option<IeeeAddress>, relayed: bool) -> Self {
+        Self { ieee, relayed, short }
+    }
+}
+
 /// NWK command outcomes that the layer above must act on.
 ///
 /// The NWK layer applies the network-level effect itself (clearing the joined
@@ -729,6 +774,10 @@ impl<M: MacDriver> NwkLayer<M> {
         // read while this frame is being delivered.
         self.rx_frame.command_outcome = None;
         self.rx_frame.authenticated = false;
+        #[cfg(feature = "router")]
+        {
+            self.rx_frame.secured_origin = None;
+        };
         true
     }
 
@@ -3093,6 +3142,10 @@ impl<M: MacDriver> NwkLayer<M> {
         }
 
         self.note_authenticated_sender(&frame, payload.security_source());
+        #[cfg(feature = "router")]
+        {
+            self.rx_frame.secured_origin = self.secured_origin(&frame, payload.replay());
+        };
 
         #[cfg(feature = "router")]
         self.relay_incoming(&frame, &payload, &routing, payload.replay().is_some() && lifecycle_kind.is_some()).await;
@@ -4082,6 +4135,31 @@ impl<M: MacDriver> NwkLayer<M> {
             return Err(NwkStatus::FrameTooLong);
         }
         if self.broadcast_tx.schedule(pending) { Ok(()) } else { Err(NwkStatus::RouteError) }
+    }
+
+    /// The originator of the authenticated frame `frame` ([`SecuredOrigin`]),
+    /// if NWK security under the active network key (`verified`) protected
+    /// it.
+    ///
+    /// A frame heard from its originator (also one whose MAC transmitter the
+    /// caller cannot name) is named by the device that secured it; one whose
+    /// extended source names another device is not reported.
+    #[cfg(feature = "router")]
+    fn secured_origin(&self, frame: &AdmittedFrame, verified: Option<NwkReplayCounter>) -> Option<SecuredOrigin> {
+        let replay = verified?;
+        if self.security.active_key().is_none_or(|active| active.seq_number != replay.key_sequence) {
+            return None;
+        }
+        let relayed = !frame.heard_from_source();
+        let ieee = if relayed {
+            frame.header.src_ieee
+        } else {
+            if frame.header.src_ieee.is_some_and(|claimed| claimed != replay.source) {
+                return None;
+            }
+            Some(replay.source)
+        };
+        Some(SecuredOrigin::new(frame.header.src_addr, ieee, relayed))
     }
 
     /// Send a one-hop End Device Timeout Response (0x0C) to a child.
@@ -8693,6 +8771,91 @@ mod tests {
 
         assert!(block_on(router.process_incoming_nwk_frame(&secured, 220)).is_some());
         assert!(router.neighbors.find_by_short(PEER).is_none());
+    }
+
+    /// `header` with the extended source `ieee` (the frame control's
+    /// extended-source bit set).
+    #[cfg(feature = "router")]
+    fn with_extended_source(header: NwkHeader, ieee: IeeeAddress) -> NwkHeader {
+        NwkHeader { frame_control: header.frame_control.with_src_ieee_present(true), src_ieee: Some(ieee), ..header }
+    }
+
+    /// NWK security is hop by hop: a frame a router relays carries the
+    /// router's address and counter in its auxiliary header, the originator's
+    /// short address (and its IEEE address, when the extended-source bit is
+    /// set) in its NWK header. The originator is what the layer above
+    /// collects, for data and commands (a Route Record) alike, once per frame.
+    #[test]
+    #[cfg(feature = "router")]
+    fn a_relayed_secured_frame_names_its_originator_not_the_relay() {
+        let mut coordinator = secured_node(DeviceType::Router, OUR_ADDR, [0x11; 8]);
+        let mut relay = secured_node(DeviceType::Router, NEXT_HOP, RELAY_IEEE);
+
+        let first = assert_some!(secure_as(&mut relay, &encode(&frame(NwkFrameType::Data, ORIGIN, OUR_ADDR), &[0x01])));
+        assert!(block_on(coordinator.process_incoming_nwk_frame_from(&first, 200, Some(NEXT_HOP))).is_some());
+        assert_eq!(coordinator.take_secured_origin(), Some(SecuredOrigin::new(ORIGIN, None, true)));
+        assert_eq!(coordinator.take_secured_origin(), None, "taken once");
+
+        let named = with_extended_source(frame(NwkFrameType::Data, ORIGIN, OUR_ADDR), ORIGIN_IEEE);
+        let second = assert_some!(secure_as(&mut relay, &encode(&named, &[0x02])));
+        assert!(block_on(coordinator.process_incoming_nwk_frame_from(&second, 200, Some(NEXT_HOP))).is_some());
+        assert_eq!(coordinator.take_secured_origin(), Some(SecuredOrigin::new(ORIGIN, Some(ORIGIN_IEEE), true)));
+
+        let route_record = encode(
+            &frame(NwkFrameType::Command, ORIGIN, OUR_ADDR),
+            &command_payload(NwkCommandId::RouteRecord, &[
+                1,
+                NEXT_HOP.get().to_le_bytes()[0],
+                NEXT_HOP.get().to_le_bytes()[1],
+            ]),
+        );
+        let command = assert_some!(secure_as(&mut relay, &route_record));
+        assert!(block_on(coordinator.process_incoming_nwk_frame_from(&command, 200, Some(NEXT_HOP))).is_none());
+        assert_eq!(coordinator.take_secured_origin(), Some(SecuredOrigin::new(ORIGIN, None, true)));
+    }
+
+    /// A frame heard from its originator is named by the device that secured
+    /// it (also when the caller cannot name the MAC transmitter); one whose
+    /// extended source names another device names nobody.
+    #[test]
+    #[cfg(feature = "router")]
+    fn a_frame_heard_from_its_originator_is_named_by_its_security_source() {
+        let mut coordinator = secured_node(DeviceType::Router, OUR_ADDR, [0x11; 8]);
+        let mut origin = secured_node(DeviceType::EndDevice, ORIGIN, ORIGIN_IEEE);
+
+        let first =
+            assert_some!(secure_as(&mut origin, &encode(&frame(NwkFrameType::Data, ORIGIN, OUR_ADDR), &[0x01])));
+        assert!(block_on(coordinator.process_incoming_nwk_frame_from(&first, 200, Some(ORIGIN))).is_some());
+        assert_eq!(coordinator.take_secured_origin(), Some(SecuredOrigin::new(ORIGIN, Some(ORIGIN_IEEE), false)));
+
+        let second =
+            assert_some!(secure_as(&mut origin, &encode(&frame(NwkFrameType::Data, ORIGIN, OUR_ADDR), &[0x02])));
+        assert!(block_on(coordinator.process_incoming_nwk_frame(&second, 200)).is_some());
+        assert_eq!(coordinator.take_secured_origin(), Some(SecuredOrigin::new(ORIGIN, Some(ORIGIN_IEEE), false)));
+
+        let claimed = with_extended_source(frame(NwkFrameType::Data, ORIGIN, OUR_ADDR), [0x99; 8]);
+        let third = assert_some!(secure_as(&mut origin, &encode(&claimed, &[0x03])));
+        let _: Option<NwkIndication<'_>> =
+            block_on(coordinator.process_incoming_nwk_frame_from(&third, 200, Some(ORIGIN)));
+        assert_eq!(coordinator.take_secured_origin(), None, "the extended source names another device");
+    }
+
+    /// Only NWK security names an originator: a frame of a network without
+    /// it does not, nor does a later frame inherit an earlier one's.
+    #[test]
+    #[cfg(feature = "router")]
+    fn an_unsecured_frame_names_no_originator() {
+        let mut coordinator = secured_node(DeviceType::Router, OUR_ADDR, [0x11; 8]);
+        let mut relay = secured_node(DeviceType::Router, NEXT_HOP, RELAY_IEEE);
+        let first = assert_some!(secure_as(&mut relay, &encode(&frame(NwkFrameType::Data, ORIGIN, OUR_ADDR), &[0x01])));
+        assert!(block_on(coordinator.process_incoming_nwk_frame_from(&first, 200, Some(NEXT_HOP))).is_some());
+        let unsecured = encode(&frame(NwkFrameType::Data, ORIGIN, OUR_ADDR), &[0x02]);
+        assert!(block_on(coordinator.process_incoming_nwk_frame_from(&unsecured, 200, Some(NEXT_HOP))).is_none());
+        assert_eq!(coordinator.take_secured_origin(), None, "the dropped unsecured frame cleared the slot");
+
+        let mut open = node(DeviceType::Router, OUR_ADDR);
+        assert!(block_on(open.process_incoming_nwk_frame_from(&unsecured, 200, Some(NEXT_HOP))).is_some());
+        assert_eq!(open.take_secured_origin(), None, "a network without NWK security");
     }
 
     #[test]
