@@ -19,7 +19,11 @@
 //! reader that falls that far behind stalls the DMA instead; the USART then
 //! overruns and `IF.RXOF` counts it, as framing and parity errors are
 //! counted (`IF.FERR`/`PERR`, polled by [`Uart::read`]). The ZRHP link
-//! layer retransmits a damaged frame.
+//! layer retransmits a damaged frame. An LDMA error (a bus or descriptor
+//! fault) disables the channel for good: the `LDMA` handler latches an
+//! error the LDMA names the receive channel's (`IF.ERROR`, also with
+//! `uart-tx-irq`), and [`Uart::rx_dma_failed`] reports it, or the channel
+//! found disabled, for the product to reset the deaf link.
 //!
 //! Waking the reader ([`Uart::readable`]): the DMA itself raises no
 //! interrupt per byte. Two interrupts wake the task that waits for bytes:
@@ -126,7 +130,7 @@ use core::array;
 use core::{
     cell::UnsafeCell,
     future::Future,
-    sync::atomic::{self, AtomicU32, AtomicUsize, Ordering},
+    sync::atomic::{self, AtomicBool, AtomicU32, AtomicUsize, Ordering},
 };
 #[cfg(all(target_arch = "arm", target_os = "none"))]
 use cortex_m::{asm, peripheral::NVIC};
@@ -249,6 +253,10 @@ static TX_DESCRIPTOR: TxDescriptor = TxDescriptor(UnsafeCell::new([0; 4]));
 static RX_WAKER: IrqWaker = IrqWaker::new();
 /// Hardware overruns (`IF.RXOF`): the DMA was stalled at a closed gate.
 static RX_OVERRUNS: AtomicU32 = AtomicU32::new(0);
+/// The `LDMA` handler saw an error of the receive channel (`IF.ERROR` with
+/// `STATUS.CHERROR` naming it), latched until the link is opened again: the
+/// LDMA disables a channel on an error, and nothing restarts the receiver.
+static RX_DMA_ERROR: AtomicBool = AtomicBool::new(false);
 /// Framing or parity errors (`IF.FERR`/`PERR` seen by a read).
 static RX_LINE_ERRORS: AtomicU32 = AtomicU32::new(0);
 /// The receive ring the LDMA writes.
@@ -354,6 +362,7 @@ impl Uart {
         }
         clock::enable_bus(instance.clock());
         TX.clear();
+        RX_DMA_ERROR.store(false, Ordering::Relaxed);
         #[cfg(all(target_arch = "arm", target_os = "none"))]
         reset_transmitter(baud);
         instance.write(EN, 1);
@@ -430,6 +439,21 @@ impl Uart {
     #[inline]
     pub fn readable(&self) -> impl Future<Output = ()> + '_ {
         until(&RX_WAKER, || dma_head().is_some_and(|head| self.reader.available(head) != 0).then_some(()))
+    }
+
+    /// Whether the receiver's LDMA channel has failed: an LDMA error of it
+    /// (the `LDMA` handler latched it) or the channel no longer enabled
+    /// (`LDMA_CHSTATUS`). Its gated chain loops for as long as the link is
+    /// open, so a stopped channel never comes back: the host link is deaf
+    /// until a reset. Off the target, never.
+    #[inline]
+    #[must_use = "the state is only read"]
+    pub fn rx_dma_failed(&self) -> bool {
+        #[cfg(all(target_arch = "arm", target_os = "none"))]
+        let enabled = ldma::read(ldma::CHSTATUS);
+        #[cfg(not(all(target_arch = "arm", target_os = "none")))]
+        let enabled = 1_u32 << HOST_RX_CHANNEL;
+        rx_dma_failed(RX_DMA_ERROR.load(Ordering::Relaxed), enabled)
     }
 
     /// Reads that found a framing or parity error flagged (wrapping).
@@ -805,6 +829,18 @@ fn dma_head() -> Option<usize> {
     (0..4_u32).find_map(|_| rx_head(ldma::read(dst), ldma::read(link), chain, ring))
 }
 
+/// Whether the receive channel failed, from the latched error of the
+/// `LDMA` handler (`error`) and `LDMA_CHSTATUS` (`enabled`).
+const fn rx_dma_failed(error: bool, enabled: u32) -> bool { error || enabled & (1_u32 << HOST_RX_CHANNEL) == 0 }
+
+/// Whether the `LDMA_STATUS` value `status` names the receive channel as
+/// the one of the last error.
+#[cfg(any(test, all(target_arch = "arm", target_os = "none")))]
+#[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
+const fn rx_channel_error(status: u32) -> bool {
+    (status >> ldma::STATUS_CHERROR_SHIFT) & ldma::STATUS_CHERROR_MASK == HOST_RX_CHANNEL
+}
+
 /// Ring offset the LDMA writes next: off the target there is no LDMA.
 #[cfg(not(all(target_arch = "arm", target_os = "none")))]
 const fn dma_head() -> Option<usize> { None }
@@ -837,9 +873,11 @@ fn start_rx_dma(rxdata: u32) -> Result<(), Error> {
         }
     }
     let setup = [
-        (LDMA_IF.clear(), bit),
-        // Each quarter's transfer raises `DONE` (`CTRL.DONEIEN`).
-        (LDMA_IEN.set(), bit),
+        (LDMA_IF.clear(), bit | ldma::IF_ERROR),
+        // Each quarter's transfer raises `DONE` (`CTRL.DONEIEN`); an LDMA
+        // error, which stops the channel for good, raises `ERROR`
+        // (`Uart::rx_dma_failed`).
+        (LDMA_IEN.set(), bit | ldma::IF_ERROR),
         (REQDIS.clear(), bit),
         (DBGHALT.clear(), bit),
         // Software gates only (no PRS on the four bits).
@@ -998,13 +1036,18 @@ extern "C" fn LDMA() {
     let done = dma::service(&mut transmit_channel(), &TRANSMITTER, &TX, cycles(), rx);
     #[cfg(feature = "uart-tx-irq")]
     let done = {
-        let flags = ldma::read(LDMA_IF) & rx;
+        let flags = ldma::read(LDMA_IF) & (rx | ldma::IF_ERROR);
         if flags != 0 {
-            // SAFETY: clearing the channel's done flag starts no transfer.
+            // SAFETY: clearing the channel's flags starts no transfer.
             unsafe { ldma::write(LDMA_IF.clear(), flags) }
         }
         flags
     };
+    // An error of the receive channel (the transmit channel's is the
+    // transmitter's, `dma::service`): latched for `Uart::rx_dma_failed`.
+    if done & ldma::IF_ERROR != 0 && rx_channel_error(ldma::read(ldma::STATUS)) {
+        RX_DMA_ERROR.store(true, Ordering::Relaxed);
+    }
     if done & rx != 0 {
         scan_flow_control();
         RX_WAKER.wake();
@@ -1036,6 +1079,8 @@ mod tests {
         gate_bit,
         ldma,
         rx_chain,
+        rx_channel_error,
+        rx_dma_failed,
         rx_head,
     };
     use core::sync::atomic::Ordering;
@@ -1263,5 +1308,20 @@ mod tests {
         assert_eq!(reader.position(), 3 * QUARTER);
         assert_eq!(reader.advance(QUARTER), 1 << 2_u32);
         assert_eq!(reader.position(), 0);
+    }
+
+    /// The receive channel has failed on a latched LDMA error of it, or once
+    /// the LDMA no longer has it enabled; the error is its own only when
+    /// `STATUS.CHERROR` names it.
+    #[test]
+    fn the_receive_channel_fails_on_its_error_or_when_disabled() {
+        let enabled = 1_u32 << super::HOST_RX_CHANNEL;
+        assert!(!rx_dma_failed(false, enabled));
+        assert!(!rx_dma_failed(false, enabled | (1 << super::HOST_TX_CHANNEL)));
+        assert!(rx_dma_failed(true, enabled), "a latched error");
+        assert!(rx_dma_failed(false, 1 << super::HOST_TX_CHANNEL), "the channel disabled");
+        assert!(rx_channel_error(super::HOST_RX_CHANNEL << 8_u32));
+        assert!(!rx_channel_error(super::HOST_TX_CHANNEL << 8_u32));
+        assert!(!rx_channel_error(0x0000_0700), "CHERROR is bits 12:8");
     }
 }

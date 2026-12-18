@@ -30,7 +30,8 @@ pub const ZONE_TYPE_CONTACT_SWITCH: u16 = 0x0015;
 pub const ZONE_TYPE_FIRE_SENSOR: u16 = 0x0028;
 pub const ZONE_TYPE_WATER_SENSOR: u16 = 0x002A;
 pub const ZONE_TYPE_CO_SENSOR: u16 = 0x002B;
-pub const ZONE_TYPE_PERSONAL_EMERGENCY: u16 = 0x002D;
+pub const ZONE_TYPE_PERSONAL_EMERGENCY: u16 = 0x002C;
+pub const ZONE_TYPE_VIBRATION_SENSOR: u16 = 0x002D;
 pub const ZONE_TYPE_REMOTE_CONTROL: u16 = 0x010F;
 pub const ZONE_TYPE_KEY_FOB: u16 = 0x0115;
 pub const ZONE_TYPE_KEYPAD: u16 = 0x021D;
@@ -352,6 +353,16 @@ mod tests {
     /// `ZoneState` and `ZoneID` of `zone`.
     fn state(zone: &Server) -> (Option<&ZclValue>, Option<&ZclValue>) {
         (zone.attributes().get(ATTR_ZONE_STATE), zone.attributes().get(ATTR_ZONE_ID))
+    }
+
+    /// ZCL 8.2.2.2.1.3 (`ZoneType`): Personal Emergency Device is 0x002C,
+    /// Vibration/Movement Sensor 0x002D (faronov/zigbee-rs #105).
+    #[test]
+    fn zone_types_have_the_zcl_values() {
+        assert_eq!(ZONE_TYPE_PERSONAL_EMERGENCY, 0x002C);
+        assert_eq!(ZONE_TYPE_VIBRATION_SENSOR, 0x002D);
+        let zone = Server::new(ZONE_TYPE_PERSONAL_EMERGENCY);
+        assert_eq!(zone.attributes().get(ATTR_ZONE_TYPE), Some(&ZclValue::Enum16(0x002C)));
     }
 
     #[test]

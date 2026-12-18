@@ -11668,6 +11668,39 @@ mod tests {
         assert_eq!(concentrator.routing.next_hop(PEER), None);
     }
 
+    /// `EmberZNet` keeps routes of up to 11 relays: a Route Record of 11 is
+    /// stored whole and the next frame is source-routed over all of them,
+    /// within one PHY frame.
+    #[test]
+    #[cfg(feature = "router")]
+    fn a_route_record_of_eleven_relays_is_stored_and_routed_over() {
+        assert_eq!(MAX_SOURCE_ROUTE_RELAYS, 11);
+        let mut concentrator = node(DeviceType::Coordinator, CONCENTRATOR);
+        concentrator.start_concentrator(ConcentratorType::LowRam, 60, 5);
+        let mut body = [0_u8; 1 + 2 * 11];
+        body[0] = 11;
+        for i in 0..11_usize {
+            // 0x0101, 0x0102, ..., 0x010B: the last is the neighbour.
+            *assert_some!(body.get_mut(1 + i * 2)) = i.wrapping_add(1).truncate::<u8>();
+            *assert_some!(body.get_mut(2 + i * 2)) = 0x01;
+        }
+        let payload = command_payload(NwkCommandId::RouteRecord, &body);
+        let buf = encode(&frame(NwkFrameType::Command, PEER, CONCENTRATOR), &payload);
+        assert!(block_on(concentrator.process_incoming_nwk_frame(&buf, 42)).is_none());
+        let stored = assert_some!(concentrator.source_route_table.lookup(PEER), "all 11 relays are kept");
+        assert_eq!(stored.len(), 11);
+        assert_eq!(stored.last(), Some(&ShortAddress::new(0x010B)));
+
+        assert_ok!(concentrator.routing.update_route(PEER, ShortAddress::new(0x010B), 12));
+        assert_ok!(block_on(concentrator.nlde_data_request(PEER, 30, &[0xAB; 20], false, false)));
+        let sent = assert_some!(concentrator.mac.tx_history().first());
+        assert_eq!(tx_short_dst(sent), Some(ShortAddress::new(0x010B)), "the first hop is the last relay");
+        let originated = assert_some!(recorded_frame(&concentrator, 0));
+        let (header, _) = assert_some!(NwkHeader::parse(&originated));
+        let route = assert_some!(header.source_route.as_ref());
+        assert_eq!((route.relay_count, route.relay_index), (11, 10));
+    }
+
     // ── Source routing from a concentrator ───────────────────
 
     #[test]

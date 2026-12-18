@@ -9,3 +9,13 @@ target = "host-tuple"
 # unaffected.
 [env]
 RUST_MIN_STACK = "8388608"
+
+# Release builds (the QEMU MPU image, tools/qemu-mpu) name the sources
+# compiled into them relative to their package (`zigbee-mac-0.1.0/src/...`,
+# `/rustc/<commit>/library/...`), in the strings (`log` records, `file!()`)
+# and the line tables alike, instead of the build machine's absolute paths:
+# nothing in an image depends on where it was checked out. A cargo config
+# takes `none`, `object` (rustc's `macro` and `debuginfo`) or `all`; this
+# nightly needs no `[unstable]` key for it (rust-toolchain.toml).
+[profile.release]
+trim-paths = "object"

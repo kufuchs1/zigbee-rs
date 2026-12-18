@@ -50,40 +50,20 @@ pub(crate) const CHDIS: Register = Register(0x028);
 /// descriptor is done, with its `CHDONE` bit set, until `CHDIS` disables it
 /// (GSDK's Gecko bootloader UART driver checks both before it reloads its
 /// transmit channel).
-#[cfg(any(
-    test,
-    feature = "link-model",
-    all(feature = "usart0-host", not(feature = "uart-tx-irq"), target_arch = "arm", target_os = "none")
-))]
+#[cfg(any(test, feature = "link-model", all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const CHSTATUS: Register = Register(0x02C);
 /// `LDMA_STATUS`: `CHERROR` (bits 12:8) names the channel of the last error.
-#[cfg(any(
-    test,
-    feature = "link-model",
-    all(feature = "usart0-host", not(feature = "uart-tx-irq"), target_arch = "arm", target_os = "none")
-))]
+#[cfg(any(test, feature = "link-model", all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const STATUS: Register = Register(0x00C);
 /// `LDMA_STATUS.CHERROR`: shift of the channel of the last error.
-#[cfg(any(
-    test,
-    feature = "link-model",
-    all(feature = "usart0-host", not(feature = "uart-tx-irq"), target_arch = "arm", target_os = "none")
-))]
+#[cfg(any(test, feature = "link-model", all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const STATUS_CHERROR_SHIFT: u32 = 8;
 /// `LDMA_STATUS.CHERROR`: its mask once shifted down.
-#[cfg(any(
-    test,
-    feature = "link-model",
-    all(feature = "usart0-host", not(feature = "uart-tx-irq"), target_arch = "arm", target_os = "none")
-))]
+#[cfg(any(test, feature = "link-model", all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const STATUS_CHERROR_MASK: u32 = 0x1F;
 /// `LDMA_IF.ERROR`/`LDMA_IEN.ERROR` (bit 31): a bus or descriptor error
 /// stopped a channel.
-#[cfg(any(
-    test,
-    feature = "link-model",
-    all(feature = "usart0-host", not(feature = "uart-tx-irq"), target_arch = "arm", target_os = "none")
-))]
+#[cfg(any(test, feature = "link-model", all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
 pub(crate) const IF_ERROR: u32 = 1 << 31;
 /// `LDMA_CHBUSY`: channels still transferring.
 #[cfg(any(test, feature = "link-model", all(feature = "usart0-host", target_arch = "arm", target_os = "none")))]
