@@ -6866,6 +6866,32 @@ impl<M: MacDriver, R: role::Device> ZigbeeDevice<M, R> {
         self.bdb.zdo().aps().security_indication_persistence_pending()
     }
 
+    /// Start the sequence numbers of this boot at random values from the
+    /// platform's random source (the TRNG on a chip; the mock MAC's
+    /// deterministic generator in tests and simulations): the APS counter,
+    /// the NWK sequence number and Route Request ID, and the MAC's DSN and
+    /// BSN. A device that keeps the last APS counter it heard from this node
+    /// across the node's reset would otherwise take the first frames after
+    /// every reset, numbered as before it, for duplicates (acknowledged and
+    /// dropped). Frame counters are not touched: they stay as stored.
+    ///
+    /// # Errors
+    ///
+    /// The MAC's error when the random source fails or the MAC refuses the
+    /// DSN or BSN; nothing is changed before the random source succeeded.
+    #[inline]
+    pub async fn seed_sequence_numbers(&mut self) -> Result<(), MacError> {
+        let mut random = [0_u8; 5];
+        self.mac_mut().fill_random(&mut random)?;
+        let [aps, nwk, route_request, dsn, bsn] = random;
+        self.aps_mut().set_aps_counter(aps);
+        let nib = self.aps_mut().nwk_mut().nib_mut();
+        nib.sequence_number = nwk;
+        nib.route_request_id = route_request;
+        self.mac_mut().mlme_set(pib::Attribute::MacDsn, pib::Value::U8(dsn)).await?;
+        self.mac_mut().mlme_set(pib::Attribute::MacBsn, pib::Value::U8(bsn)).await
+    }
+
     /// Selects what a store-backed tick does about the pending user action
     /// and a pending secured rejoin, consuming the action it acts on.
     fn select_tick_work<A>(&mut self) -> TickWork
@@ -8535,6 +8561,56 @@ mod receive_stage_helper_tests {
         let mut buf = [0_u8; 128];
         assert!(unpack_nwk_indication(&mut buf, None).is_none());
         assert_eq!(buf, [0_u8; 128]);
+    }
+}
+
+#[cfg(test)]
+mod sequence_number_tests {
+    use super::ZigbeeDevice;
+    use core::{
+        pin::pin,
+        task::{Context, Poll, Waker},
+    };
+    use std::thread;
+    use zigbee_mac::{MacDriver as _, PlatformServices as _, mock, pib};
+
+    fn block_on<F>(future: F) -> F::Output
+    where
+        F: Future,
+    {
+        let mut context = Context::from_waker(Waker::noop());
+        let mut pinned = pin!(future);
+        loop {
+            if let Poll::Ready(output) = pinned.as_mut().poll(&mut context) {
+                return output;
+            }
+            thread::yield_now();
+        }
+    }
+
+    /// What [`ZigbeeDevice::seed_sequence_numbers`] draws on the mock MAC of
+    /// `ieee`: its first five random bytes (deterministic in tests).
+    fn first_random(ieee: [u8; 8]) -> [u8; 5] {
+        let mut random = [0_u8; 5];
+        assert_eq!(mock::Mac::new(ieee).fill_random(&mut random), Ok(()));
+        random
+    }
+
+    /// The APS counter, NWK sequence number, Route Request ID and MAC
+    /// DSN start at the platform's random values, not at 0 on every boot.
+    #[test]
+    fn sequence_numbers_start_at_random_values() {
+        for ieee in [[1, 2, 3, 4, 5, 6, 7, 8], [0x11; 8]] {
+            let mut device = ZigbeeDevice::builder(mock::Mac::new(ieee)).build();
+            assert_eq!(block_on(device.seed_sequence_numbers()), Ok(()));
+            let [aps, nwk, route_request, dsn, _bsn] = first_random(ieee);
+            assert_eq!(device.aps_mut().next_aps_counter(), aps);
+            let nib = device.aps().nwk().nib();
+            assert_eq!((nib.sequence_number, nib.route_request_id), (nwk, route_request));
+            assert_eq!(block_on(device.mac().mlme_get(pib::Attribute::MacDsn)), Ok(pib::Value::U8(dsn)));
+            assert_ne!([aps, nwk, route_request, dsn], [0; 4], "not the built values");
+        }
+        assert_ne!(first_random([1, 2, 3, 4, 5, 6, 7, 8]), first_random([0x11; 8]), "the source decides");
     }
 }
 
@@ -10424,8 +10500,8 @@ mod resume_tests {
             FRAME_COUNTER
         ));
 
-        // Within the boot the RAM floor is authoritative: equal and older
-        // counters are rejected.
+        // Within the boot the RAM floor is authoritative: equal (a
+        // duplicate) and older (a replay) counters are rejected.
         for stale in [FRAME_COUNTER, FRAME_COUNTER - 1] {
             assert_ok!(block_on(device.process_incoming_with_security_store(
                 &indication(assert_some!(data(stale))),
@@ -10433,7 +10509,8 @@ mod resume_tests {
                 &mut store
             )));
         }
-        assert_eq!(device.nwk_rx_security_stats().replay_rejections, 2);
+        let stats = device.nwk_rx_security_stats();
+        assert_eq!((stats.duplicate_rejections, stats.replay_rejections), (1, 1));
         assert_eq!(store.replay_calls, 0);
         let mut persisted = 0_i32;
         assert_ok!(store.visit_replay_counters(&mut |_| persisted += 1_i32));
@@ -13222,9 +13299,9 @@ mod resume_tests {
 
         block_on(device.process_incoming(&indication(replay), &mut []));
         assert_eq!(
-            device.nwk_rx_security_stats().replay_rejections,
+            device.nwk_rx_security_stats().duplicate_rejections,
             1,
-            "a committed frame counter must reject the replay"
+            "a committed frame counter must reject the same counter again"
         );
         assert_eq!(device.nwk_rx_security_stats().decrypt_successes, 1);
     }

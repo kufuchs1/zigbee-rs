@@ -432,6 +432,9 @@ impl Mac {
             pib::Attribute::MacTransactionPersistenceTime => {
                 self.transaction_persistence = value.as_u16().ok_or(MacError::InvalidParameter)?;
             },
+            pib::Attribute::MacDsn => {
+                self.dsn = value.as_u8().ok_or(MacError::InvalidParameter)?;
+            },
             pib::Attribute::MacCoordExtendedAddress
             | pib::Attribute::MacBeaconOrder
             | pib::Attribute::MacSuperframeOrder
@@ -442,7 +445,6 @@ impl Mac {
             | pib::Attribute::MacMaxFrameRetries
             | pib::Attribute::MacMaxFrameTotalWaitTime
             | pib::Attribute::MacResponseWaitTime
-            | pib::Attribute::MacDsn
             | pib::Attribute::MacBsn
             | pib::Attribute::PhyChannelsSupported
             | pib::Attribute::PhyCcaMode

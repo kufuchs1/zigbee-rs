@@ -687,6 +687,14 @@ Entries expire after `aib.aps_duplicate_rejection_timeout` (default: 3000 ms)
 of the platform monotonic clock, independent of how often you call
 `aps.age_dup_table()`; calling it periodically only reclaims slots early.
 
+Receivers keep such pairs too, some without a timeout, so a node should not
+number its frames from the same APS counter after every reset:
+`ZigbeeDevice::seed_sequence_numbers` (call it when the network starts)
+draws the APS counter, the NWK sequence number and Route Request ID and the
+MAC DSN and BSN from the platform's random source (`fill_random`: the TRNG
+on a chip, the mock MAC's deterministic generator in tests). Frame counters
+are not touched.
+
 ## ACK Tracking and Retransmission
 
 When you send with `ack_request: true`, the APS layer:

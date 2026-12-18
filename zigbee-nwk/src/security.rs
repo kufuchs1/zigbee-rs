@@ -1520,3 +1520,67 @@ mod tests {
         assert!(!security.check_frame_counter_for_key(&other, 1, 1));
     }
 }
+
+/// A NWK frame another Zigbee stack secured (a device of a Nordic nRF
+/// Connect SDK network, as captured in zigbee-rs/zigbee-rs `zigbee-core`
+/// security tests, MIT OR Apache-2.0): this stack's header parser, nonce
+/// and CCM* must open it, and seal its plaintext into the same bytes.
+/// Values only.
+#[cfg(test)]
+mod foreign_stack_vectors {
+    use super::*;
+    use crate::frames::NwkHeader;
+
+    /// The network key of the captured network.
+    const NETWORK_KEY: AesKey = [0xAB, 0xCD, 0xEF, 0x01, 0x23, 0x45, 0x67, 0x89, 0, 0, 0, 0, 0, 0, 0, 0];
+
+    /// An End Device Timeout Request of `A4:C1:38:9C:38:30:01:E5` (0xCDE1)
+    /// to its parent, the coordinator, under network key 0 (frame counter 1).
+    const END_DEVICE_TIMEOUT_REQUEST: [u8; 45] = [
+        0x09, 0x1A, // frame control: command, secured, both IEEE addresses
+        0x00, 0x00, 0xE1, 0xCD, 0x01, 0x93, // destination, source, radius, sequence
+        0xE1, 0x52, 0x38, 0x7D, 0xC1, 0x36, 0xCE, 0xF4, // destination IEEE
+        0xE5, 0x01, 0x30, 0x38, 0x9C, 0x38, 0xC1, 0xA4, // source IEEE
+        0x28, 0x01, 0x00, 0x00, 0x00, 0xE5, 0x01, 0x30, 0x38, 0x9C, 0x38, 0xC1, 0xA4, 0x00, // auxiliary header
+        0xA6, 0xAC, 0x13, // ciphertext
+        0xF8, 0x05, 0x7F, 0x53, // MIC
+    ];
+
+    /// The frame opened and sealed again: its header, auxiliary header and
+    /// plaintext, when the sealed bytes are the frame's.
+    fn reseal(frame: &[u8]) -> Option<(NwkHeader, NwkSecurityHeader, heapless::Vec<u8, 128>)> {
+        let (header, header_len) = NwkHeader::parse(frame)?;
+        let (security, security_len) = NwkSecurityHeader::parse(frame.get(header_len..)?)?;
+        let aad_len = header_len.checked_add(security_len)?;
+        let mut aad: heapless::Vec<u8, 64> = heapless::Vec::from_slice(frame.get(..aad_len)?).ok()?;
+        let control = aad.get_mut(header_len)?;
+        *control = (*control & !0x07) | 0x05;
+        let ciphertext = frame.get(aad_len..)?;
+        let context = Context::new();
+        let plaintext = context.decrypt(&aad, ciphertext, &NETWORK_KEY, &security)?;
+        let sealed = context.encrypt(&aad, &plaintext, &NETWORK_KEY, &security)?;
+        (sealed.as_slice() == ciphertext).then_some((header, security, plaintext))
+    }
+
+    #[test]
+    fn a_foreign_end_device_timeout_request_opens_under_the_network_key() {
+        let (header, security, plaintext) = assert_some!(reseal(&END_DEVICE_TIMEOUT_REQUEST));
+        assert_eq!((header.dst_addr.get(), header.src_addr.get()), (0x0000, 0xCDE1));
+        assert_eq!(header.src_ieee, Some([0xE5, 0x01, 0x30, 0x38, 0x9C, 0x38, 0xC1, 0xA4]));
+        assert_eq!(
+            (security.frame_counter, security.source_address, security.key_seq_number),
+            (1, [0xE5, 0x01, 0x30, 0x38, 0x9C, 0x38, 0xC1, 0xA4], 0)
+        );
+        // End Device Timeout Request (0x0B): a timeout enumeration, no
+        // configuration bits.
+        assert_eq!(plaintext.first(), Some(&0x0B));
+        assert_eq!(plaintext.len(), 3);
+        assert_eq!(plaintext.get(2), Some(&0x00));
+
+        let mut tampered = END_DEVICE_TIMEOUT_REQUEST;
+        if let Some(byte) = tampered.get_mut(38) {
+            *byte ^= 0x80;
+        }
+        assert!(reseal(&tampered).is_none(), "a changed ciphertext fails its MIC");
+    }
+}

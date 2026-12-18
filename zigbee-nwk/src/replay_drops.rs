@@ -10,6 +10,13 @@
 //! refused it and the last refused counter, so that the owner can tell such
 //! a device from an attack and clear its floor on purpose.
 //!
+//! A frame whose counter equals the floor (the last frame accepted from the
+//! source, once more: a neighbour's broadcast retransmission, a sender the
+//! MAC's duplicate filter no longer remembers) is an exact duplicate, not a
+//! replay: it is dropped too, but only counted in the record of a source
+//! that already has one ([`RecentDrops::record_duplicate`]), never making
+//! one, so benign duplicates do not push the sources of real replays out.
+//!
 //! Bounded: at most [`RECENT_REPLAY_DROPS`] sources, the least recently
 //! refused one making room for a new one; one source's drops update its
 //! record. Nothing here admits or refuses a frame.
@@ -24,18 +31,21 @@ pub const RECENT_REPLAY_DROPS: usize = crate::ncp_capacity_tier(4, 8, 8);
 #[non_exhaustive]
 pub struct ReplayDrop {
     /// Frames of the source dropped as replays since the record was made
-    /// (saturating).
-    pub count:    u16,
+    /// (saturating): counters below the floor.
+    pub count:      u16,
+    /// Frames of the source dropped as exact duplicates since the record was
+    /// made (saturating): counters equal to the floor.
+    pub duplicates: u16,
     /// The replay floor that refused the last of them, when the layer still
     /// keeps it.
-    pub floor:    Option<u32>,
+    pub floor:      Option<u32>,
     /// When the last of them was dropped, in the layer's microseconds
     /// (wrapping).
-    pub last_us:  u32,
+    pub last_us:    u32,
     /// The frame counter of the last of them.
-    pub received: u32,
+    pub received:   u32,
     /// The sender of the frames (the security source address).
-    pub source:   IeeeAddress,
+    pub source:     IeeeAddress,
 }
 
 /// The recent replay drops, most recently refused source last.
@@ -79,17 +89,30 @@ impl RecentDrops {
     /// place of the least recently refused one when every place is taken.
     #[inline]
     pub fn record(&mut self, source: IeeeAddress, floor: Option<u32>, received: u32, now_us: u32) {
-        let count = if let Some(position) = self.entries.iter().position(|entry| entry.source == source) {
-            self.entries.remove(position).count.saturating_add(1)
+        let (count, duplicates) = if let Some(position) = self.entries.iter().position(|entry| entry.source == source) {
+            let earlier = self.entries.remove(position);
+            (earlier.count.saturating_add(1), earlier.duplicates)
         } else {
             if self.entries.is_full() {
                 let _least_recent = self.entries.remove(0);
             }
-            1
+            (1, 0)
         };
         // A place is free: the source's record or the least recent one was
         // removed above, or the table was not full.
-        self.entries.push(ReplayDrop { count, floor, last_us: now_us, received, source }).unwrap_or_default();
+        self.entries
+            .push(ReplayDrop { count, duplicates, floor, last_us: now_us, received, source })
+            .unwrap_or_default();
+    }
+
+    /// Records a frame of `source` dropped as an exact duplicate: counted in
+    /// the source's record, which keeps its place, its time and its last
+    /// replay; a source without a record gets none.
+    #[inline]
+    pub fn record_duplicate(&mut self, source: IeeeAddress) {
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.source == source) {
+            entry.duplicates = entry.duplicates.saturating_add(1);
+        }
     }
 }
 
@@ -110,7 +133,14 @@ mod tests {
         assert_eq!(drops.len(), 2);
         assert_eq!(
             drops.get(0),
-            Some(&ReplayDrop { count: 2, floor: Some(100), last_us: 3_000, received: 95, source: source(1) })
+            Some(&ReplayDrop {
+                count:      2,
+                duplicates: 0,
+                floor:      Some(100),
+                last_us:    3_000,
+                received:   95,
+                source:     source(1),
+            })
         );
         assert_eq!(drops.get(1).map(|entry| (entry.source, entry.count)), Some((source(2), 1)));
         assert_eq!(drops.get(2), None);
@@ -131,6 +161,27 @@ mod tests {
         assert!(drops.iter().all(|entry| entry.source != source(1)), "the least recent one made room");
         assert!(drops.iter().any(|entry| entry.source == source(0)), "the refreshed one stays");
         assert_eq!(drops.get(0).map(|entry| entry.source), Some(source(0xEE)));
+    }
+
+    /// An exact duplicate is counted apart, in a record that exists: it
+    /// neither makes one nor moves one, so benign duplicates keep the
+    /// sources of real replays listed.
+    #[test]
+    fn duplicates_are_counted_apart_and_make_no_record() {
+        let mut drops = RecentDrops::new();
+        drops.record_duplicate(source(1));
+        assert!(drops.is_empty(), "a duplicate alone is no replay");
+        drops.record(source(1), Some(100), 90, 1_000);
+        drops.record(source(2), Some(50), 40, 2_000);
+        drops.record_duplicate(source(1));
+        drops.record_duplicate(source(1));
+        assert_eq!(drops.get(0).map(|entry| entry.source), Some(source(2)), "not moved");
+        assert_eq!(
+            drops.get(1).map(|entry| (entry.count, entry.duplicates, entry.received, entry.last_us)),
+            Some((1, 2, 90, 1_000))
+        );
+        drops.record(source(1), Some(100), 91, 3_000);
+        assert_eq!(drops.get(0).map(|entry| (entry.count, entry.duplicates)), Some((2, 2)), "kept by a replay");
     }
 
     #[test]

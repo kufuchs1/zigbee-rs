@@ -1832,6 +1832,11 @@ impl<M: MacDriver> ApsLayer<M> {
         self.application_key_persistence.enabled = enabled;
     }
 
+    /// Set the APS counter of the next frame (a random start at boot,
+    /// `zigbee-runtime` `seed_sequence_numbers`).
+    #[inline]
+    pub const fn set_aps_counter(&mut self, value: u8) { self.aps_counter = value; }
+
     /// Mark the next acknowledged unicast as addressed to a sleepy
     /// destination (ZRHP `tx_options` bit5); cleared once it is registered.
     #[cfg(feature = "adaptive-indirect")]

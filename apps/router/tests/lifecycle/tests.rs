@@ -2990,14 +2990,15 @@ fn secured_reassignment_response_follows_durable_intent_with_a_ram_replay_floor(
     );
     assert!(assert_some!(child_store.table()).pending_reassignment().is_none());
 
-    // Same boot: the RAM floor rejects a replay of the accepted frame.
+    // Same boot: the RAM floor rejects the accepted frame once more (an
+    // exact duplicate).
     let replay_mac = app.node_mut().device_mut().mac_mut();
     replay_mac.clear_tx_history();
     replay_mac.set_rx_delay_us(0);
     replay_mac.enqueue_rx(conflict());
-    let rejections = app.node().device().nwk_rx_security_stats().replay_rejections;
+    let rejections = app.node().device().nwk_rx_security_stats().duplicate_rejections;
     assert_ok!(block_on(app.step()));
-    assert_eq!(app.node().device().nwk_rx_security_stats().replay_rejections, rejections + 1);
+    assert_eq!(app.node().device().nwk_rx_security_stats().duplicate_rejections, rejections + 1);
     assert_eq!(outbound_nwk_command_count(app.node().device().mac(), NwkCommandId::RejoinResponse), 0);
     drop(app);
     assert_eq!(nwk_replay_count(&mut security), 0);
@@ -4796,6 +4797,46 @@ fn trust_center_local_departure_of_a_secret_key_child_keeps_it_durably() {
     assert_ok!(security.visit_departed_keys(&mut |departed| markers.push(departed)));
     assert_eq!(markers.len(), 1);
     assert_eq!(markers.first().map(|departed| departed.address), Some(CHILD_IEEE));
+}
+
+/// The host's request to remove a current child of the coordinator (its
+/// `Mgmt_Leave_req` to the coordinator) stages the durable removal: the
+/// child table journals it at once, so a reset before the child answers
+/// still evicts it. A second request for it, and one for a device that is
+/// not a child, stage nothing.
+#[cfg(feature = "trust-center")]
+#[test]
+fn trust_center_host_request_stages_the_durable_removal_of_a_child() {
+    const CHILD_IEEE: [u8; 8] = [0x88; 8];
+    const CHILD_SHORT: u16 = 0x4588;
+    const STRANGER_IEEE: [u8; 8] = [0x89; 8];
+
+    let trust_center_store = FaultTrustCenterStore::default();
+    let mut security = RamSecurityStateStore::new();
+    assert_ok!(security.store(&commissioned_coordinator_state()));
+    let mut table = PersistentChildTable::new(EXTENDED_PAN_ID);
+    assert_ok!(table.push(persistent_child(CHILD_IEEE, CHILD_SHORT, false)));
+    let child_store = FaultChildStore::with_table(table);
+    let mut test_profile = profile();
+    let mut device = coordinator_device(&test_profile);
+    let node = node::Node::new(&mut device, &mut security, &mut test_profile);
+    let mut app = assert_ok!(TrustCenterCoordinatorApp::new(
+        node,
+        PersistentChildren::new(child_store.clone()),
+        trust_center_store,
+        &POLICY,
+        RouterParts::new(NoStatus, TestSupervisor::default(), NoDiagnostics),
+    ))
+    .with_test_gp_store();
+    assert_ok!(block_on(app.initialize()));
+    assert!(assert_some!(child_store.table()).pending_removal().is_none());
+
+    assert_eq!(app.stage_child_removal(&STRANGER_IEEE), Ok(false), "not a child");
+    assert!(assert_some!(child_store.table()).pending_removal().is_none());
+    assert_eq!(app.stage_child_removal(&CHILD_IEEE), Ok(true));
+    let staged = assert_some!(assert_some!(child_store.table()).pending_removal()).ieee_address;
+    assert_eq!(staged, CHILD_IEEE, "journalled before the child is asked to leave");
+    assert_eq!(app.stage_child_removal(&CHILD_IEEE), Ok(false), "staged already");
 }
 
 /// `ncp-capacity`: the keep-path counterpart of
