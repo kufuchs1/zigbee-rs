@@ -60,7 +60,9 @@ pub(crate) const MAX_NWK_FRAME: usize = 128;
 /// Largest NWK frame one MAC data frame carries: `aMaxPhyPacketSize` (127)
 /// less the 9-byte MAC header of a frame with short addresses and PAN ID
 /// compression and the 2-byte FCS.
-#[cfg(feature = "router")]
+///
+/// Every NWK frame this stack sends goes in such a MAC frame, so
+/// [`NwkLayer::build_nwk_frame`] refuses a longer one.
 const MAX_NWK_FRAME_ON_AIR: usize = 116;
 
 /// The NWK header of a data frame without IEEE addresses, multicast control
@@ -74,7 +76,6 @@ const NWK_BASE_HEADER_LEN: usize = 8;
 pub(crate) const MAX_NSDU_ON_AIR: usize = MAX_NWK_FRAME_ON_AIR - NWK_BASE_HEADER_LEN;
 
 /// The MIC of NWK security level 5 (ENC-MIC-32).
-#[cfg(feature = "router")]
 const NWK_MIC_LEN: usize = 4;
 
 /// Largest CCM* additional authenticated data block (NWK header || aux header).
@@ -846,6 +847,13 @@ impl<M: MacDriver> NwkLayer<M> {
     ///
     /// The key is resolved before a counter is drawn so a frame that cannot be
     /// encrypted never burns durably reserved counter space.
+    ///
+    /// # Errors
+    ///
+    /// [`NwkStatus::FrameTooLong`] for a frame longer than one MAC frame
+    /// carries ([`MAX_NWK_FRAME_ON_AIR`]), before a frame counter is drawn: the
+    /// MAC would refuse it, and the caller learns why instead of a route
+    /// error; the security errors otherwise.
     pub(crate) fn build_nwk_frame(
         &mut self,
         header: &NwkHeader,
@@ -855,9 +863,18 @@ impl<M: MacDriver> NwkLayer<M> {
         let hdr_len = header.serialize(buf);
 
         if !header.frame_control.security() {
-            let end = hdr_len.checked_add(payload.len()).ok_or(NwkStatus::FrameTooLong)?;
+            let end = hdr_len
+                .checked_add(payload.len())
+                .filter(|&len| len <= MAX_NWK_FRAME_ON_AIR)
+                .ok_or(NwkStatus::FrameTooLong)?;
             buf.get_mut(hdr_len..end).ok_or(NwkStatus::FrameTooLong)?.copy_from_slice(payload);
             return Ok(end);
+        }
+        // The whole frame, auxiliary header and MIC included, must fit
+        // before a counter is drawn.
+        let secured_len = hdr_len.saturating_add(NWK_AUX_HEADER_LEN).saturating_add(NWK_MIC_LEN);
+        if secured_len.saturating_add(payload.len()) > MAX_NWK_FRAME_ON_AIR {
+            return Err(NwkStatus::FrameTooLong);
         }
 
         // This also fences queued routing responses and upper-layer sends
@@ -877,9 +894,6 @@ impl<M: MacDriver> NwkLayer<M> {
             source_address: self.nib.ieee_address,
             key_seq_number,
         };
-        if hdr_len.checked_add(NWK_AUX_HEADER_LEN).is_none_or(|aux_end| aux_end > buf.len()) {
-            return Err(NwkStatus::FrameTooLong);
-        }
         let aux_len = sec_hdr.serialize(buf.get_mut(hdr_len..).ok_or(NwkStatus::FrameTooLong)?);
         let aad_len = hdr_len.checked_add(aux_len).ok_or(NwkStatus::FrameTooLong)?;
 
@@ -6643,6 +6657,32 @@ mod tests {
         assert!(fitting.source_route.is_some());
         let (longer, _, _) = assert_some!(decrypt_recorded(&assert_some!(recorded_frame(&concentrator, 1))));
         assert!(longer.source_route.is_none());
+    }
+
+    /// A frame longer than one MAC frame carries (116 NWK bytes) is refused
+    /// with `FRAME_TOO_LONG` before it takes a security frame counter; it
+    /// never reaches the MAC, which would refuse it as well.
+    #[test]
+    fn a_frame_longer_than_a_mac_frame_carries_is_refused() {
+        let mut nwk = secured_node(DeviceType::Coordinator, ShortAddress::COORDINATOR, [0xC0; 8]);
+        let broadcast = ShortAddress::BROADCAST_RX_ON_WHEN_IDLE;
+        // 8 header bytes, 14 auxiliary header bytes and a 4-byte MIC: 90
+        // bytes fill 116.
+        assert_ok!(block_on(nwk.nlde_data_request(broadcast, 5, &[0x11; 90], true, false)));
+        assert_eq!(assert_some!(recorded_frame(&nwk, 0)).len(), 116);
+        let counter = nwk.nib.outgoing_frame_counter;
+
+        let refused = block_on(nwk.nlde_data_request(broadcast, 5, &[0x22; 91], true, false));
+
+        assert_eq!(refused.err(), Some(NwkStatus::FrameTooLong));
+        assert_eq!(nwk.mac.tx_history().len(), 1, "nothing more on air");
+        assert_eq!(nwk.nib.outgoing_frame_counter, counter, "no frame counter drawn");
+        // Without security, 108 bytes fill 116.
+        let mut plain = node(DeviceType::Coordinator, ShortAddress::COORDINATOR);
+        assert_ok!(block_on(plain.nlde_data_request(broadcast, 5, &[0x33; 108], false, false)));
+        let plain_refused = block_on(plain.nlde_data_request(broadcast, 5, &[0x44; 109], false, false));
+        assert_eq!(plain_refused.err(), Some(NwkStatus::FrameTooLong));
+        assert_eq!(plain.mac.tx_history().len(), 1);
     }
 
     /// A destination this concentrator reaches directly is never

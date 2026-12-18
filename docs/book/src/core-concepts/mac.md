@@ -157,7 +157,7 @@ host mock. Each backend is behind a Cargo feature flag:
 | Backend | Feature flag | MAC type | Current validation |
 |---|---|---|---|
 | EFR32MG24 | `efr32mg24` (+ `pan-coordinator` for a coordinator) | `efr32s2::SoftMac` = `SoftMacCore<efr32s2::Phy>`; `efr32s2::RouterMac` = `SoftMacCore<efr32s2::Phy, Parent<8, 8, 0>, 8>` | router joined an EmberZNet network, passed the interview and resumed after a reset on BRD4187A (20 dBm PA) and EK2703A (10 dBm PA); see the [EFR32MG24 guide](../platform-guides/efr32.md). The PMG24 network co-processor (`kufuchs1/pmg24_rust`) runs `RouterMac` as coordinator |
-| Mock | `mock` | `mock::Mac` | host-only `ParentMacDriver`; router/coordinator/Trust-Center tests |
+| Mock | `mock` | `mock::Mac` | host-only `ParentMacDriver`; router/coordinator/Trust-Center tests. It refuses what the radio MAC refuses: a data frame longer than a PSDU (`FrameTooLong`), a `ScanDuration` above 14 (`InvalidParameter`) |
 
 The backends of the removed chips (ESP32, nRF52, BL702, CC2340, TLSR8258,
 PHY62x2, EFR32MG1, EFR32MG21/MG22, STM32WB) are listed with their paths at
@@ -374,7 +374,10 @@ pub struct MlmeScanConfirm {
 | `ScanType::Orphan` | Search for our coordinator after losing sync |
 
 **Scan duration:** The time spent on each channel is
-`aBaseSuperframeDuration × (2^n + 1)` symbols (16 µs each).  Typical values:
+`aBaseSuperframeDuration × (2^n + 1)` symbols (16 µs each), `n` at most
+14 (`pib::MAX_SCAN_DURATION`; more is refused with `InvalidParameter`).
+`SoftMacCore` asks the radio for exactly this window per channel; a test
+pins 30 720 µs, 138 240 µs and 251.7 s for 0, 3 and 14.  Typical values:
 
 | Exponent | Time per channel | Use case |
 |----------|-----------------|----------|

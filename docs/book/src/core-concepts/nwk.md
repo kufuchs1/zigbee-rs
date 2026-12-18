@@ -518,6 +518,20 @@ Source routes have three more limits:
   restore) and `stop_concentrator` clear the source route table and the
   many-to-one pacing's errors, failures and last Route Record.
 
+### Frames longer than a MAC frame
+
+Every NWK frame goes in a MAC data frame with short addresses and PAN ID
+compression: 9 bytes of MAC header and the 2-byte FCS leave 116 bytes of
+the 127-byte PSDU. The frame builder behind the data service, the NWK
+commands and the relay path refuses a longer frame with `FRAME_TOO_LONG`
+(`0xD4`), counting the auxiliary header (14 bytes) and MIC (4 bytes) of a
+secured frame, before it draws a security frame counter. The MAC would
+refuse the frame as well, but its failure reached the caller as
+`ROUTE_ERROR`, after a frame counter was spent. The APS layer reports it as
+`ASDU_TOO_LONG` (`0xA0`). With NWK security, a unicast carries 82 bytes
+of ASDU in one frame; a group frame, whose APS header is one byte longer, 81;
+an APS-secured unicast fewer by its auxiliary header and MIC.
+
 ### NWK retry queue (coordinator NCP)
 
 A unicast whose next hop did not acknowledge it after the MAC's own retries

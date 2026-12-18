@@ -343,7 +343,12 @@ the first matching reply. Cluster lists that do not fit one ZDP frame
 
 Answering one, the profile `0xFFFF` is a wildcard: it matches the endpoints
 of every profile (zigpy searches for an IAS client that way); the clusters
-must still match.
+must still match, each list against its own: the request's input clusters
+against an endpoint's input clusters, its output clusters against the
+output clusters. An IAS Zone client (`0x0500` among the output clusters) is
+found by a search for `0x0500` in the output list, not in the input list.
+A unicast wildcard search is answered `SUCCESS` or `NO_MATCH` like any
+other.
 
 ## Other Descriptors
 

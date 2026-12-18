@@ -245,7 +245,10 @@ otherwise) and will retransmit up to 3 times if the ACK doesn't arrive.
 A request with `security_enabled` must be a unicast (group/broadcast frames
 are refused with `SecurityFail`).  A payload larger than `APS_MAX_PAYLOAD`
 (80 bytes) is fragmented only when `fragmentation_permitted` is set; without
-the `fragmentation` feature such a request fails with `AsduTooLong`.
+the `fragmentation` feature such a request fails with `AsduTooLong`. So
+does an unfragmented frame that the NWK layer cannot fit in one MAC frame
+(NWK [Frames longer than a MAC frame](nwk.md#frames-longer-than-a-mac-frame)):
+nothing goes on air and no ACK is awaited.
 
 ## The Binding Table
 

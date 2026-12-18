@@ -81,7 +81,7 @@ use crate::{
     },
     phy::TxParams,
     pib,
-    pib::scan_duration_us,
+    pib::{MAX_SCAN_DURATION, scan_duration_us},
     primitives::MAX_PAN_DESCRIPTORS,
     sealed,
     start_requires_parent_capability,
@@ -2205,7 +2205,7 @@ const fn random_seed(pib: &MacPib) -> u32 {
 
 /// The listen window of each channel of `request`'s scan.
 const fn scan_window_us(request: &MlmeScanRequest) -> Result<u32, MacError> {
-    if request.scan_duration > 14 {
+    if request.scan_duration > MAX_SCAN_DURATION {
         return Err(MacError::InvalidParameter);
     }
     if request.scan_type == ScanType::Orphan {

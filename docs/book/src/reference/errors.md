@@ -135,7 +135,7 @@ Telink, CC2340, PHY62x2, EFR32MG1/MG21/MG22) are in the history at commit
 | `RouteError` | `0xD1` | A routing error occurred (e.g. link failure) |
 | `BtTableFull` | `0xD2` | The broadcast transaction table is full |
 | `FrameNotBuffered` | `0xD3` | A frame could not be buffered for later transmission |
-| `FrameTooLong` | `0xD4` | The NWK frame exceeds the maximum allowed size |
+| `FrameTooLong` | `0xD4` | The NWK frame would exceed the 116 bytes one MAC frame carries; refused before a frame counter is drawn |
 
 ### `RouteStatus`
 
@@ -162,7 +162,7 @@ Internal status of a routing table entry.
 | Variant | Code | Meaning |
 |---------|------|---------|
 | `Success` | `0x00` | Request executed successfully |
-| `AsduTooLong` | `0xA0` | ASDU is too large and fragmentation is not supported |
+| `AsduTooLong` | `0xA0` | ASDU is too large for one frame (with its headers and security) and is not fragmented |
 | `DefragDeferred` | `0xA1` | A fragmented frame could not be defragmented at this time |
 | `DefragUnsupported` | `0xA2` | Device does not support fragmentation / defragmentation |
 | `IllegalRequest` | `0xA3` | A parameter value was out of range |

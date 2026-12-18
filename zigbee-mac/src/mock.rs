@@ -38,7 +38,7 @@ use crate::{
     PlatformServices,
     ScanType,
     frames,
-    pib,
+    pib::{self, MAX_SCAN_DURATION},
     sealed::SealedParent,
 };
 use core::{
@@ -361,8 +361,12 @@ impl Mac {
         self.tx_history.push(record).or(Err(MacError::TransactionOverflow))
     }
 
-    /// The scan's confirm.
+    /// The scan's confirm; a `ScanDuration` above 14 is refused as the
+    /// radio MAC refuses it.
     fn scan(&self, req: &MlmeScanRequest) -> Result<MlmeScanConfirm, MacError> {
+        if req.scan_duration > MAX_SCAN_DURATION {
+            return Err(MacError::InvalidParameter);
+        }
         let pan_descriptors: PanDescriptorList = match req.scan_type {
             ScanType::Ed => return Ok(MlmeScanConfirm::energy(self.scan_energy.clone())),
             // Filter beacons by channel mask.
@@ -532,7 +536,21 @@ impl Mac {
     pub const fn transaction_persistence_time(&self) -> u16 { self.transaction_persistence }
 
     /// MCPS-DATA: record the frame, or fail it while failures are pending.
+    ///
+    /// A payload whose MAC frame does not fit a PSDU is refused with
+    /// [`MacError::FrameTooLong`], as the radio MAC refuses it.
     fn transmit(&mut self, req: &McpsDataRequest<'_>) -> Result<McpsDataConfirm, MacError> {
+        frames::build_data_frame(&frames::DataFrame {
+            ack_request:   req.tx_options.ack_tx(),
+            dst_address:   &req.dst_address,
+            frame_pending: req.tx_options.frame_pending(),
+            own_extended:  &self.ieee_address,
+            own_short:     self.short_address,
+            payload:       req.payload,
+            sequence:      self.dsn,
+            src_addr_mode: req.src_addr_mode,
+        })
+        .or(Err(MacError::FrameTooLong))?;
         let payload = MacFrame::from_slice(req.payload).ok_or(MacError::FrameTooLong)?;
         let ack_requested = req.tx_options.ack_tx();
         if let Some(remaining) = self.tx_failures.checked_sub(1) {

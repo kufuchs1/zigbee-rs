@@ -1374,10 +1374,9 @@ mod tests {
         network_mgmt::MgmtBindRsp,
     };
     use alloc::vec::Vec as StdVec;
-    #[cfg(feature = "host-passthrough")]
-    use core::iter;
     use core::{
         future::Future,
+        iter,
         pin::pin,
         task::{Context, Poll, Waker},
     };
@@ -2073,6 +2072,51 @@ mod tests {
         handle(&mut zdo, &broadcast(MATCH_DESC_REQ, &payload));
 
         assert_eq!(tx_count(&zdo), 0);
+    }
+
+    /// The wildcard profile does not relax the cluster direction: a search
+    /// for an IAS Zone client (0x0500 in the output list, as zigpy sends
+    /// it) finds the endpoint whose output list holds it, and a search for
+    /// a server of the same cluster does not.
+    #[test]
+    fn wildcard_match_desc_still_matches_each_cluster_list_against_its_own() {
+        let mut zdo = test_zdo();
+        let ias_client = SimpleDescriptor {
+            device_id:       0x0400,
+            device_version:  0,
+            endpoint:        2,
+            input_clusters:  Vec::new(),
+            output_clusters: iter::once(0x0500_u16).collect(),
+            profile_id:      0x0104,
+        };
+        assert_eq!(zdo.register_endpoint(ias_client), Ok(()));
+        let wildcard = zigbee_aps::PROFILE_WILDCARD.to_le_bytes();
+        let addr = short_bytes(ShortAddress::BROADCAST);
+        // ... | profile | one input cluster 0x0500 | no output cluster
+        let server = [[0x29].as_slice(), &addr, &wildcard, &[1, 0x00, 0x05, 0]].concat();
+        handle(&mut zdo, &broadcast(MATCH_DESC_REQ, &server));
+        assert_eq!(tx_count(&zdo), 0, "no IAS Zone server here");
+
+        // ... | profile | no input cluster | one output cluster 0x0500
+        let client = [[0x2A].as_slice(), &addr, &wildcard, &[0, 1, 0x00, 0x05]].concat();
+        handle(&mut zdo, &broadcast(MATCH_DESC_REQ, &client));
+        let (cluster, body) = assert_some!(last_zdp_tx(&zdo), "response frame");
+        assert_eq!(cluster, MATCH_DESC_RSP);
+        assert_eq!(body.get(..2), Some([0x2A, code(ZdpStatus::Success)].as_slice()));
+        assert_eq!(body.get(4..), Some([1, 2].as_slice()), "endpoint 2 only");
+    }
+
+    /// A unicast search with the wildcard profile is answered like one with
+    /// the endpoint's own profile.
+    #[test]
+    fn unicast_match_desc_with_the_wildcard_profile_answers_success() {
+        let mut zdo = test_zdo();
+        let payload = match_desc_payload(0x2B, LOCAL_SHORT, zigbee_aps::PROFILE_WILDCARD, 0x0402);
+        handle(&mut zdo, &unicast(MATCH_DESC_REQ, &payload));
+
+        let (_, body) = assert_some!(last_zdp_tx(&zdo), "response frame");
+        assert_eq!(body.get(..2), Some([0x2B, code(ZdpStatus::Success)].as_slice()));
+        assert_eq!(body.get(4..), Some([1, 1].as_slice()), "endpoint 1");
     }
 
     /// Another profile than the endpoint's matches nothing.

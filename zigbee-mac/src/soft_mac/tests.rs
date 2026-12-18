@@ -73,6 +73,8 @@ struct TestPhy<T: TxOffload = SoftwareTx, const FALLBACK: bool = false, const PO
     delays:             u8,
     /// The result of every `energy_detect`.
     energy:             Result<u8, PhyError>,
+    /// `duration_us` of every `energy_detect` call.
+    energy_windows:     heapless::Vec<u32, 8>,
     /// A channel `set_channel` refuses.
     fail_channel:       Option<u8>,
     /// The current address filter.
@@ -123,6 +125,7 @@ impl<T: TxOffload, const FALLBACK: bool, const POWER: i8, const REPORT: u8> Test
             delayed_us:         0,
             delays:             0,
             energy:             Ok(0),
+            energy_windows:     heapless::Vec::new(),
             fail_channel:       None,
             filter:             None,
             forced_tx:          0,
@@ -173,7 +176,8 @@ impl<T: TxOffload + 'static, const FALLBACK: bool, const POWER: i8, const REPORT
 
     fn default_tx_power_dbm(&self) -> i8 { Self::DEFAULT_TX_POWER_DBM }
 
-    fn energy_detect(&mut self, _duration_us: u32) -> impl Future<Output = Result<u8, PhyError>> {
+    fn energy_detect(&mut self, duration_us: u32) -> impl Future<Output = Result<u8, PhyError>> {
+        self.energy_windows.push(duration_us).unwrap_or_else(drop);
         future::ready(self.energy)
     }
 
@@ -532,6 +536,23 @@ fn ed_scan_uses_phy_measurement_and_restores_channel() {
     assert_eq!(confirm.energy_list.len(), 1);
     assert_eq!(confirm.energy_list.first().map(|measured| (measured.channel, measured.energy)), Some((20, 177)));
     assert_eq!(core.phy().channel, 11);
+}
+
+/// IEEE 802.15.4 scans each channel for aBaseSuperframeDuration ×
+/// (2^n + 1) symbols: 138 240 µs for `ScanDuration` 3, where 2n + 1
+/// superframes would be 107 520 µs, and 251.7 s for the largest, 14.
+#[test]
+fn ed_scan_measures_each_channel_for_two_to_the_n_plus_one_superframes() {
+    let mut core = assert_some!(core());
+    for (duration, window_us) in [(0, 30_720), (3, 138_240), (14, 251_673_600)] {
+        core.phy_mut().energy_windows.clear();
+        assert_ok!(block_on(core.scan(&MlmeScanRequest {
+            scan_type:     ScanType::Ed,
+            channel_mask:  ChannelMask::new((1 << 11) | (1 << 26)),
+            scan_duration: duration,
+        })));
+        assert_eq!(core.phy().energy_windows.as_slice(), &[window_us, window_us]);
+    }
 }
 
 #[test]

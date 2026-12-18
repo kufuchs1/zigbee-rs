@@ -19,6 +19,9 @@ const BEACON_PAYLOAD_CAPACITY: usize = 52;
 /// IEEE 802.15.4 default `macTransactionPersistenceTime` (0x01F4 unit
 /// periods): how long a parent holds an indirect frame for a sleepy child.
 pub const DEFAULT_TRANSACTION_PERSISTENCE_TIME: u16 = 0x01F4;
+/// The largest IEEE 802.15.4 `ScanDuration`: an MLME-SCAN asking for more is
+/// refused.
+pub const MAX_SCAN_DURATION: u8 = 14;
 /// Symbol rate at 2.4 GHz in symbols/second.
 pub const SYMBOL_RATE_2_4GHZ: u32 = 62_500;
 

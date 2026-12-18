@@ -140,6 +140,37 @@ fn the_mock_counts_what_it_sends_and_hands_up() {
     assert_eq!((counted.rx_broadcast, counted.rx_unicast), (1, 0));
 }
 
+/// A `ScanDuration` above 14 is refused, as the radio MAC refuses it.
+#[test]
+fn the_mock_refuses_a_scan_duration_above_14() {
+    let mut mac = Mac::new([0xA0; 8]);
+    let scan = |duration| MlmeScanRequest::new(ChannelMask::new(1 << 15), duration, ScanType::Ed);
+    assert_eq!(ready(mac.mlme_scan(scan(14))).map(|result| result.is_ok()), Some(true));
+    assert_eq!(ready(mac.mlme_scan(scan(15))).map(Result::err), Some(Some(MacError::InvalidParameter)));
+}
+
+/// A payload that leaves no room for its MAC header is refused as the radio
+/// MAC refuses it: 116 bytes fill a frame with short addresses, 110 one
+/// with an extended source.
+#[test]
+fn the_mock_refuses_a_frame_longer_than_a_psdu() {
+    let mut mac = Mac::new([0xA0; 8]);
+    let payload = [0x5A_u8; 117];
+    let request = |len, src_addr_mode| McpsDataRequest {
+        dst_address: MacAddress::Short(PanId::new(1), ShortAddress::new(0x1234)),
+        msdu_handle: 1,
+        payload: payload.get(..len).unwrap_or_default(),
+        src_addr_mode,
+        tx_options: crate::TxOptions::new().with_ack_tx(true),
+    };
+    let mut sent = |len, mode| ready(mac.mcps_data(request(len, mode))).map(Result::err);
+    assert_eq!(sent(116, crate::AddressMode::Short), Some(None));
+    assert_eq!(sent(117, crate::AddressMode::Short), Some(Some(MacError::FrameTooLong)));
+    assert_eq!(sent(110, crate::AddressMode::Extended), Some(None));
+    assert_eq!(sent(111, crate::AddressMode::Extended), Some(Some(MacError::FrameTooLong)));
+    assert_eq!(mac.tx_history().len(), 2, "only the frames that fit are recorded");
+}
+
 /// `set_tx_failures_to` fails only the acknowledged frames to the one
 /// device, as many as asked, and counts them as failed unicasts.
 #[test]
