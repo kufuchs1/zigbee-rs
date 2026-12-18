@@ -527,9 +527,12 @@ commands and the relay path refuses a longer frame with `FRAME_TOO_LONG`
 (`0xD4`), counting the auxiliary header (14 bytes) and MIC (4 bytes) of a
 secured frame, before it draws a security frame counter. The MAC would
 refuse the frame as well, but its failure reached the caller as
-`ROUTE_ERROR`, after a frame counter was spent. The APS layer reports it as
-`ASDU_TOO_LONG` (`0xA0`). With NWK security, a unicast carries 82 bytes
-of ASDU in one frame; a group frame, whose APS header is one byte longer, 81;
+`ROUTE_ERROR`, after a frame counter was spent. The data service checks the
+length first, before any route handling: a unicast to a destination without
+a route would otherwise send a Route Request, wait in the route wait queue
+and fail as an unroutable frame once the route was found. The APS layer
+reports it as `ASDU_TOO_LONG` (`0xA0`). With NWK security, a unicast
+carries 82 bytes of ASDU in one frame; a group frame, whose APS header is one byte longer, 81;
 an APS-secured unicast fewer by its auxiliary header and MIC.
 
 ### NWK retry queue (coordinator NCP)

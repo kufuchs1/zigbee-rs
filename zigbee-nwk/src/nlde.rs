@@ -67,7 +67,6 @@ const MAX_NWK_FRAME_ON_AIR: usize = 116;
 
 /// The NWK header of a data frame without IEEE addresses, multicast control
 /// or source route: frame control, destination, source, radius, sequence.
-#[cfg(feature = "router")]
 const NWK_BASE_HEADER_LEN: usize = 8;
 
 /// Largest NSDU a frame without IEEE addresses or source route carries in
@@ -916,17 +915,28 @@ impl<M: MacDriver> NwkLayer<M> {
         Ok(end)
     }
 
-    /// Refuse a data request this device cannot serve now.
+    /// Refuse a data request this device cannot serve now, before any
+    /// route handling: a frame too long for one MAC frame would otherwise
+    /// start a route discovery for an unrouted destination and wait for a
+    /// route it could never take.
     ///
     /// # Errors
     ///
-    /// [`NwkStatus::InvalidRequest`] when not joined, and
+    /// [`NwkStatus::InvalidRequest`] when not joined,
+    /// [`NwkStatus::FrameTooLong`] when a frame of `payload_len` NSDU bytes
+    /// (`secured` if the sender asks for NWK security) exceeds
+    /// [`MAX_NWK_FRAME_ON_AIR`] even without a source route, and
     /// [`NwkStatus::RouteError`] while a failed many-to-one route to
     /// `dst_addr` awaits a new route discovery.
-    fn check_data_request(&self, dst_addr: ShortAddress) -> Result<(), NwkStatus> {
+    fn check_data_request(&self, dst_addr: ShortAddress, payload_len: usize, secured: bool) -> Result<(), NwkStatus> {
         if !self.joined {
             log::warn!("[NWK] nlde_data_request called but not joined! dst=0x{:04X}", dst_addr.get());
             return Err(NwkStatus::InvalidRequest);
+        }
+        let frame_len = self.data_frame_len(payload_len, secured);
+        if frame_len > MAX_NWK_FRAME_ON_AIR {
+            log::warn!("[NWK] {frame_len} B frame to 0x{:04X} is longer than a MAC frame carries", dst_addr.get());
+            return Err(NwkStatus::FrameTooLong);
         }
         #[cfg(feature = "router")]
         if self.routing.has_failed_many_to_one(dst_addr) {
@@ -1098,6 +1108,15 @@ impl<M: MacDriver> NwkLayer<M> {
             }
         }
         self.lifecycle_persistence_enabled = false;
+    }
+
+    /// The length of a data frame without source route: its base header,
+    /// the auxiliary header and MIC when it will be secured, and
+    /// `payload_len` NSDU bytes.
+    const fn data_frame_len(&self, payload_len: usize, secured: bool) -> usize {
+        let security_len =
+            if secured && self.nib.security_enabled { NWK_AUX_HEADER_LEN.saturating_add(NWK_MIC_LEN) } else { 0 };
+        NWK_BASE_HEADER_LEN.saturating_add(security_len).saturating_add(payload_len)
     }
 
     /// Sequence number and NWK source of the next data frame: the one-shot
@@ -2563,7 +2582,7 @@ impl<M: MacDriver> NwkLayer<M> {
         let retrying = delivery.retrying;
         #[cfg(not(feature = "router"))]
         let _: (IndirectFrameKind, bool) = (delivery.kind, retrying);
-        self.check_data_request(dst_addr)?;
+        self.check_data_request(dst_addr, payload.len(), security_enable)?;
 
         // A concentrator sends over the path a Route Record established, when
         // it has one. Zigbee stores the relay closest to the destination
@@ -4570,12 +4589,8 @@ impl<M: MacDriver> NwkLayer<M> {
             return None;
         }
         let relays = self.source_route_table.lookup(dst_addr).filter(|relays| !relays.is_empty())?;
-        let security_len =
-            if secured && self.nib.security_enabled { NWK_AUX_HEADER_LEN.saturating_add(NWK_MIC_LEN) } else { 0 };
-        let frame_len = NWK_BASE_HEADER_LEN
-            .saturating_add(relays.len().saturating_mul(2).saturating_add(2))
-            .saturating_add(security_len)
-            .saturating_add(payload_len);
+        let frame_len =
+            self.data_frame_len(payload_len, secured).saturating_add(relays.len().saturating_mul(2).saturating_add(2));
         if frame_len > MAX_NWK_FRAME_ON_AIR {
             log::info!(
                 "[NWK] {payload_len} B to 0x{:04X} do not fit with its {}-relay source route: routed without it",
@@ -5225,6 +5240,23 @@ mod tests {
                 assert_eq!(frame.0, Some(NEXT_HOP));
                 assert_eq!(frame.1.as_slice(), expected);
             }
+            assert_eq!(nwk.take_route_wait_failure(), None);
+            assert_eq!(nwk.counters().route_wait_failures, 0);
+        }
+
+        /// A frame too long for one MAC frame never waits for a route: it
+        /// is refused at once with `FRAME_TOO_LONG` instead of being
+        /// accepted, starting a discovery and failing as an unroutable
+        /// frame when its route is found.
+        #[test]
+        fn an_oversized_unicast_never_waits_for_a_route() {
+            let mut nwk = coordinator();
+
+            let refused = block_on(nwk.nlde_data_request_retrying(FAR, 30, &[0x40; 109], false, true));
+
+            assert_eq!(refused.err(), Some(NwkStatus::FrameTooLong));
+            assert!(!nwk.holds_frame_for_route(FAR));
+            assert_eq!(route_request_count(&nwk), Some(0), "no discovery");
             assert_eq!(nwk.take_route_wait_failure(), None);
             assert_eq!(nwk.counters().route_wait_failures, 0);
         }
@@ -8960,6 +8992,37 @@ mod tests {
         assert_eq!(second.err(), Some(NwkStatus::RouteDiscoveryFailed));
         assert_eq!(nwk.mac.tx_history().len(), 1, "an outstanding discovery must not be restarted per frame");
         assert_eq!(nwk.counters().route_discoveries, 1, "one discovery counted");
+    }
+
+    /// A unicast too long for one MAC frame is refused with
+    /// `FRAME_TOO_LONG` even when its destination has no route: no Route
+    /// Request goes on air for a frame that could never follow it, and no
+    /// frame counter is drawn. The longest frame that fits still starts
+    /// the discovery.
+    #[test]
+    #[cfg(feature = "router")]
+    fn an_oversized_unicast_without_a_route_starts_no_discovery() {
+        let mut nwk = secured_node(DeviceType::Coordinator, ShortAddress::COORDINATOR, [0xC0; 8]);
+        nwk.nib.parent_address = ShortAddress::new(0xFFFF);
+        let counter = nwk.nib.outgoing_frame_counter;
+
+        // 8 header bytes, 14 auxiliary header bytes and a 4-byte MIC: 91
+        // NSDU bytes are one too many.
+        let refused = block_on(nwk.nlde_data_request(FAR, 30, &[0x5A; 91], true, true));
+
+        assert_eq!(refused.err(), Some(NwkStatus::FrameTooLong));
+        assert!(nwk.mac.tx_history().is_empty(), "no Route Request on air");
+        assert!(!nwk.routing.has_active_discovery(FAR));
+        assert_eq!(nwk.counters().route_discoveries, 0);
+        assert_eq!(nwk.nib.outgoing_frame_counter, counter, "no frame counter drawn");
+        // Without security, 109 bytes are one too many.
+        let plain = block_on(nwk.nlde_data_request(FAR, 30, &[0x5A; 109], false, true));
+        assert_eq!(plain.err(), Some(NwkStatus::FrameTooLong));
+        assert!(nwk.mac.tx_history().is_empty());
+
+        let fits = block_on(nwk.nlde_data_request(FAR, 30, &[0x5A; 90], true, true));
+        assert_eq!(fits.err(), Some(NwkStatus::RouteDiscoveryFailed));
+        assert!(nwk.routing.has_active_discovery(FAR), "the frame that fits starts the discovery");
     }
 
     #[test]

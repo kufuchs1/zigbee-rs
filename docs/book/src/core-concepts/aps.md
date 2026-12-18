@@ -248,7 +248,8 @@ are refused with `SecurityFail`).  A payload larger than `APS_MAX_PAYLOAD`
 the `fragmentation` feature such a request fails with `AsduTooLong`. So
 does an unfragmented frame that the NWK layer cannot fit in one MAC frame
 (NWK [Frames longer than a MAC frame](nwk.md#frames-longer-than-a-mac-frame)):
-nothing goes on air and no ACK is awaited.
+nothing goes on air, not even a Route Request for a destination without a
+route, and no ACK is awaited.
 
 ## The Binding Table
 

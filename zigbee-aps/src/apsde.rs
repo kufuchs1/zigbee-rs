@@ -8999,6 +8999,32 @@ mod tests {
         aps
     }
 
+    /// An ASDU too long for its frame is refused with `ASDU_TOO_LONG` even
+    /// when its destination has no route: no Route Request goes on air and
+    /// no ACK is awaited for a frame that could never be sent. The longest
+    /// ASDU that fits (82 bytes in a NWK-secured unicast) still waits for
+    /// the discovery.
+    #[test]
+    #[cfg(feature = "router")]
+    fn an_asdu_too_long_for_its_frame_starts_no_route_discovery() {
+        let mut aps = routeless_coordinator();
+        let free = aps.ack_slots_free();
+        let asdu = [0x5A_u8; 83];
+        let request = |payload| DataRequest {
+            payload,
+            tx_options: ApsTxOptions::new().with_ack_request(true).with_use_nwk_key(true),
+            ..acknowledged_unicast(UNROUTED)
+        };
+
+        assert_eq!(block_on(aps.apsde_data_request(&request(&asdu))).err(), Some(ApsStatus::AsduTooLong));
+        assert!(aps.nwk().mac().tx_history().is_empty(), "no Route Request on air");
+        assert!(!aps.nwk().route_discovery_active(UNROUTED));
+        assert_eq!(aps.ack_slots_free(), free, "no ACK awaited");
+
+        assert_ok!(block_on(aps.apsde_data_request(&request(&[0x5A; 82]))));
+        assert!(aps.nwk().route_discovery_active(UNROUTED), "the frame that fits starts the discovery");
+    }
+
     /// The field failure: an acknowledged unicast to a device without a
     /// route failed at once while the discovery ran. Now it waits for the
     /// route (`ncp-capacity`: in the NWK route wait queue), and its
