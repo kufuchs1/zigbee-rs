@@ -81,8 +81,11 @@ pub mod nwk_commands;
 pub mod poll_estimate;
 pub mod replay_drops;
 #[cfg(feature = "router")] pub mod retry;
+#[cfg(feature = "router")] pub mod route_wait;
 pub mod routing;
 pub mod security;
+#[cfg(feature = "router")] mod sleepy_broadcast;
+#[cfg(feature = "router")] pub mod stray_poll;
 
 use core::mem::offset_of;
 use neighbor::Relationship;
@@ -363,6 +366,12 @@ pub struct NwkCounters {
     pub retry_overflows:        u32,
     /// Route discoveries this device started (Route Requests originated).
     pub route_discoveries:      u32,
+    /// Unicasts that waited for a route discovery and were dropped without
+    /// a route (module `route_wait`).
+    pub route_wait_failures:    u32,
+    /// NWK Leaves (rejoin) queued for devices that polled this node but are
+    /// no children of it (module `stray_poll`).
+    pub stray_poll_leaves:      u32,
 }
 
 /// Progress counters of the last rejoin attempt, for diagnostics.
@@ -570,6 +579,10 @@ pub struct NwkLayer<M: MacDriver> {
     counters: NwkCounters,
     /// The role this device has in the network.
     device_type: DeviceType,
+    /// The last broadcast to all devices, held for the sleepy children
+    /// (module `sleepy_broadcast`).
+    #[cfg(feature = "router")]
+    held_broadcast: Option<sleepy_broadcast::HeldBroadcast>,
     /// The broadcasts the host originated, and their threshold.
     #[cfg(feature = "adaptive-policy")]
     host_broadcasts: adaptive::HostBroadcasts,
@@ -656,6 +669,9 @@ pub struct NwkLayer<M: MacDriver> {
     /// acknowledge them ([`retry`]).
     #[cfg(feature = "router")]
     retries: retry::RetryQueue,
+    /// Unicasts waiting for their route discovery ([`route_wait`]).
+    #[cfg(feature = "router")]
+    route_waits: route_wait::RouteWaits,
     /// The routing table.
     routing: routing::Table,
     /// Route requests already acted upon, keyed by originator and request ID.
@@ -673,6 +689,10 @@ pub struct NwkLayer<M: MacDriver> {
     security: security::Context,
     /// Source route table — stores full relay paths from Route Records.
     source_route_table: routing::SourceRouteTable,
+    /// Devices whose polls as a non-child were answered with a Leave
+    /// ([`stray_poll`]).
+    #[cfg(feature = "router")]
+    stray_pollers: stray_poll::StrayPollers,
     /// Links source route failures reported broken once.
     #[cfg(feature = "adaptive-policy")]
     suspect_links: adaptive::LinkSuspicion,
@@ -1350,10 +1370,16 @@ impl<M: MacDriver> NwkLayer<M> {
     }
 
     /// Look up an IEEE address by short address: one-hop neighbors first, then
-    /// the network-wide address map.
+    /// the network-wide address map. An IEEE address that is not known yet
+    /// (all zeros or all ones, as an entry added before its extended address
+    /// was learned holds) is no answer: the address map is asked instead.
     #[inline]
     pub fn find_ieee_by_short(&self, short: ShortAddress) -> Option<IeeeAddress> {
-        self.neighbors.find_by_short(short).map(|entry| entry.ieee_address).or_else(|| self.address_map.ieee_of(short))
+        self.neighbors
+            .find_by_short(short)
+            .map(|entry| entry.ieee_address)
+            .filter(|ieee| is_known_ieee(*ieee))
+            .or_else(|| self.address_map.ieee_of(short).filter(|ieee| is_known_ieee(*ieee)))
     }
 
     /// Look up a short address by IEEE address: one-hop neighbors first, then
@@ -1437,6 +1463,7 @@ impl<M: MacDriver> NwkLayer<M> {
 
         self.neighbors.add_or_update(entry).or(Err(NwkStatus::NeighborTableFull))?;
         self.security.clear_frame_counters_for_source(&child_ieee);
+        self.source_route_table.remove(assigned_addr);
         if let Some((previous_address, _)) = existing_neighbor {
             self.indirect.remove_all(previous_address);
             self.routing.remove(previous_address);
@@ -1483,7 +1510,11 @@ impl<M: MacDriver> NwkLayer<M> {
         }
 
         if self.neighbors.find_by_ieee(&child_ieee).is_some() {
-            return self.rejoin_known_neighbor(child_ieee, capability, secured);
+            let rejoined = self.rejoin_known_neighbor(child_ieee, capability, secured);
+            if let Ok(address) = rejoined {
+                self.source_route_table.remove(address);
+            }
+            return rejoined;
         }
 
         // A known child may perform a Trust Center rejoin while joining is
@@ -1531,6 +1562,9 @@ impl<M: MacDriver> NwkLayer<M> {
         if !secured {
             self.security.clear_frame_counters_for_source(&child_ieee);
         }
+        // A path recorded before the device became this node's child would
+        // send its frames past the indirect queue to its old parent.
+        self.source_route_table.remove(assigned_address);
         Ok(assigned_address)
     }
 
@@ -1552,6 +1586,16 @@ impl<M: MacDriver> NwkLayer<M> {
     #[inline]
     pub fn has_pending_indirect_kind(&self, child: ShortAddress, kind: IndirectFrameKind) -> bool {
         self.indirect.has_pending_kind(child, kind)
+    }
+
+    /// Whether a frame for `destination` waits for its route discovery
+    /// (module `route_wait`); never in an image without one.
+    #[cfg(not(feature = "router"))]
+    #[inline]
+    #[must_use = "the queue is only queried"]
+    pub const fn holds_frame_for_route(&self, destination: ShortAddress) -> bool {
+        let _: ShortAddress = destination;
+        false
     }
 
     /// Read-only access to the indirect frame queue.
@@ -1677,6 +1721,8 @@ impl<M: MacDriver> NwkLayer<M> {
             concentrator: Concentrator::new(),
             counters: NwkCounters::default(),
             device_type,
+            #[cfg(feature = "router")]
+            held_broadcast: None,
             #[cfg(feature = "adaptive-policy")]
             host_broadcasts: adaptive::HostBroadcasts::new(),
             host_events: host_events::HostNwkEvents::new(),
@@ -1710,6 +1756,8 @@ impl<M: MacDriver> NwkLayer<M> {
             replay_drops: replay_drops::RecentDrops::new(),
             #[cfg(feature = "router")]
             retries: retry::RetryQueue::new(),
+            #[cfg(feature = "router")]
+            route_waits: route_wait::RouteWaits::new(),
             routing: routing::Table::new(),
             #[cfg(feature = "router")]
             rreq_records: routing::RreqRecordTable::new(),
@@ -1718,6 +1766,8 @@ impl<M: MacDriver> NwkLayer<M> {
             rx_security_stats: NwkRxSecurityStats::default(),
             security: security::Context::new(),
             source_route_table: routing::SourceRouteTable::new(),
+            #[cfg(feature = "router")]
+            stray_pollers: stray_poll::StrayPollers::new(),
             #[cfg(feature = "adaptive-policy")]
             suspect_links: adaptive::LinkSuspicion::new(),
             #[cfg(feature = "green-power")]
@@ -1829,6 +1879,18 @@ impl<M: MacDriver> NwkLayer<M> {
             return false;
         }
         self.update_address_map(device, device_ieee);
+        // A source route whose last relay is not the reporting parent is the
+        // path the device had before it moved: drop it, so the next frame
+        // does not keep going to the old parent until a Network Status
+        // reports it broken.
+        if self.source_route_table.lookup(device).is_some_and(|relays| relays.first() != Some(&parent)) {
+            self.source_route_table.remove(device);
+            log::info!(
+                "[NWK] 0x{:04X} joined through 0x{:04X}: its old source route dropped",
+                device.get(),
+                parent.get()
+            );
+        }
         if self
             .neighbors
             .find_by_short(device)
@@ -1857,8 +1919,8 @@ impl<M: MacDriver> NwkLayer<M> {
     }
 
     /// `parent` reported that `device` left (Update-Device "device left"):
-    /// drop a normal route to it through that parent. Returns whether one
-    /// was dropped.
+    /// drop a normal route to it through that parent, and a source route
+    /// whose last relay is that parent. Returns whether a route was dropped.
     #[cfg(feature = "router")]
     #[inline]
     pub fn note_device_left_parent(&mut self, device: ShortAddress, parent: ShortAddress) -> bool {
@@ -1867,7 +1929,12 @@ impl<M: MacDriver> NwkLayer<M> {
         if through_parent {
             self.routing.remove(device);
         }
-        through_parent
+        let source_routed =
+            self.source_route_table.lookup(device).is_some_and(|relays| relays.first() == Some(&parent));
+        if source_routed {
+            self.source_route_table.remove(device);
+        }
+        through_parent || source_routed
     }
 
     /// R22 §3.6.1.4.3.2 parent orphan procedure — resolve an orphan's extended
@@ -2282,6 +2349,13 @@ impl<M: MacDriver> NwkLayer<M> {
         self.routing.update_route(destination, next_hop, path_cost).map_err(|_full| NwkStatus::RouteError)
     }
 
+    /// Whether a route discovery for `destination` is underway.
+    #[inline]
+    #[must_use = "the table is only queried"]
+    pub fn route_discovery_active(&self, destination: ShortAddress) -> bool {
+        self.routing.has_active_discovery(destination)
+    }
+
     /// Read-only access to the routing table.
     #[inline]
     pub const fn routing_table(&self) -> &routing::Table { &self.routing }
@@ -2344,8 +2418,12 @@ impl<M: MacDriver> NwkLayer<M> {
         let MacAddress::Short(pan_id, child) = source else {
             return Ok(ChildPollOutcome::AssociationResponsePoll);
         };
-        if pan_id != self.nib.pan_id || (self.known_child_short(&source).is_none() && !self.indirect.has_pending(child))
-        {
+        if pan_id != self.nib.pan_id {
+            return Ok(ChildPollOutcome::UnknownChild);
+        }
+        if self.known_child_short(&source).is_none() && !self.indirect.has_pending(child) {
+            #[cfg(feature = "router")]
+            let _: bool = self.answer_stray_poll(child);
             return Ok(ChildPollOutcome::UnknownChild);
         }
         // R22 MAC Data Poll keepalive: a poll from a directly-attached
@@ -2364,7 +2442,18 @@ impl<M: MacDriver> NwkLayer<M> {
             return Ok(ChildPollOutcome::NoData);
         }
         let mut refreshed = [0_u8; nlde::MAX_NWK_FRAME];
-        let (kind, len) = {
+        // The broadcast to all devices held for a sleepy child goes first
+        // (module `sleepy_broadcast`), then its own queued frames.
+        #[cfg(feature = "router")]
+        let broadcast = self.held_broadcast_for(child, &mut refreshed).map_err(|error| {
+            log::warn!("[NWK] Cannot refresh the held broadcast's security: {error:?}");
+            MacError::SecurityError
+        })?;
+        #[cfg(not(feature = "router"))]
+        let broadcast: Option<usize> = None;
+        let (kind, len) = if let Some(len) = broadcast {
+            (IndirectFrameKind::Data, len)
+        } else {
             let Some(frame) = self.indirect.peek(child) else {
                 self.mac.set_indirect_data_pending(source, false)?;
                 return Ok(ChildPollOutcome::NoData);
@@ -2375,7 +2464,8 @@ impl<M: MacDriver> NwkLayer<M> {
             })?;
             (frame.kind(), len)
         };
-        let more_pending = self.indirect.pending_count(child) > 1;
+        let queued = self.indirect.pending_count(child);
+        let more_pending = if broadcast.is_some() { queued > 0 } else { queued > 1 };
         let payload = refreshed.get(..len).ok_or(MacError::FrameTooLong)?;
 
         let result = self
@@ -2393,6 +2483,12 @@ impl<M: MacDriver> NwkLayer<M> {
             return Err(error);
         }
 
+        #[cfg(feature = "router")]
+        if broadcast.is_some() {
+            self.note_held_broadcast_delivered(child);
+            self.mac.set_indirect_data_pending(source, more_pending)?;
+            return Ok(ChildPollOutcome::Delivered { child, more_pending, kind });
+        }
         let remaining_pending = self.indirect.complete_one(child).unwrap_or(false);
         debug_assert_eq!(remaining_pending, more_pending, "the queue changed during the transmission");
         self.mac.set_indirect_data_pending(source, remaining_pending)?;
@@ -2528,8 +2624,15 @@ impl<M: MacDriver> NwkLayer<M> {
     pub fn stop_concentrator(&mut self) {
         self.concentrator.active = false;
         self.concentrator.rreq_due = false;
+        // Paths recorded for this concentrator are not maintained while it is
+        // off (no many-to-one Route Requests, so no Route Records): a later
+        // start learns them afresh.
+        self.source_route_table.clear();
         #[cfg(feature = "adaptive-policy")]
-        self.mtorr.set_policy(None);
+        {
+            self.mtorr.set_policy(None);
+            self.mtorr.forget_history();
+        };
         log::info!("[NWK] Concentrator mode disabled");
     }
 
@@ -2610,6 +2713,12 @@ impl<M: MacDriver> NwkLayer<M> {
         heapless::Vec::new()
     }
 
+    /// The next destination whose frames waiting for a route were dropped
+    /// (module `route_wait`); never in an image without one.
+    #[cfg(not(feature = "router"))]
+    #[inline]
+    pub const fn take_route_wait_failure(&mut self) -> Option<ShortAddress> { None }
+
     /// Age the neighbour cache on a non-routing end device.
     ///
     /// A router ages the same table inside [`tick_router_maintenance`]; a
@@ -2644,10 +2753,16 @@ impl<M: MacDriver> NwkLayer<M> {
             self.neighbors.age_tick();
             let expired_children = self.indirect.age(self.mac.monotonic_micros());
             for child in expired_children {
+                #[cfg(feature = "router")]
+                if self.child_awaits_broadcast(child) {
+                    continue;
+                }
                 if !self.indirect.has_pending(child) {
                     self.clear_frame_pending(child);
                 }
             }
+            #[cfg(feature = "router")]
+            self.expire_held_broadcast();
             let unauthorized = self.neighbors.expire_unauthenticated(UNAUTHENTICATED_CHILD_TIMEOUT_SECS);
             for child in unauthorized {
                 self.counters.children_removed = self.counters.children_removed.wrapping_add(1);
@@ -2870,6 +2985,8 @@ impl<M: MacDriver> NwkLayer<M> {
         write_field!(concentrator, Concentrator::new());
         write_field!(counters, NwkCounters::default());
         write_field!(device_type, device_type);
+        #[cfg(feature = "router")]
+        write_field!(held_broadcast, None);
         #[cfg(feature = "adaptive-policy")]
         write_field!(host_broadcasts, adaptive::HostBroadcasts::new());
         init_field!(host_events, host_events::HostNwkEvents::new);
@@ -2906,6 +3023,8 @@ impl<M: MacDriver> NwkLayer<M> {
         write_field!(replay_drops, replay_drops::RecentDrops::new());
         #[cfg(feature = "router")]
         write_field!(retries, retry::RetryQueue::new());
+        #[cfg(feature = "router")]
+        write_field!(route_waits, route_wait::RouteWaits::new());
         let routing = field_ptr(slot, offset_of!(Self, routing), |layer: &Self| &layer.routing);
         // SAFETY: `slot` is valid, aligned storage for `Self` (the caller's
         // contract), so `routing` is valid and aligned for writes.
@@ -2921,6 +3040,8 @@ impl<M: MacDriver> NwkLayer<M> {
         // SAFETY: `slot` is valid, aligned storage for `Self` (the caller's
         // contract), so `source_routes` is valid and aligned for writes.
         unsafe { routing::SourceRouteTable::write_empty(source_routes) }
+        #[cfg(feature = "router")]
+        write_field!(stray_pollers, stray_poll::StrayPollers::new());
         #[cfg(feature = "adaptive-policy")]
         write_field!(suspect_links, adaptive::LinkSuspicion::new());
         #[cfg(feature = "green-power")]
@@ -2961,6 +3082,13 @@ impl<M: MacDriver> NwkLayer<M> {
         log::info!("[NWK] End-device child 0x{:04X} moved to another parent: evicted", short.get());
         Some(short)
     }
+}
+
+/// Whether `ieee` names a device: all zeros and all ones stand for an
+/// extended address that is not known.
+pub(crate) const fn is_known_ieee(ieee: IeeeAddress) -> bool {
+    let bits = u64::from_le_bytes(ieee);
+    bits != 0 && bits != u64::MAX
 }
 
 /// The neighbor device type of a joining device with `capability`: a router

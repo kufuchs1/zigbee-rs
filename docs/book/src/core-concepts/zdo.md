@@ -341,6 +341,10 @@ A pending slot holds a single response, so a broadcast request completes with
 the first matching reply. Cluster lists that do not fit one ZDP frame
 (`ZDP_MAX_PAYLOAD` = 82 bytes) are rejected with `InvRequestType`.
 
+Answering one, the profile `0xFFFF` is a wildcard: it matches the endpoints
+of every profile (zigpy searches for an IAS client that way); the clusters
+must still match.
+
 ## Other Descriptors
 
 ### PowerDescriptor

@@ -614,6 +614,7 @@ impl<M: MacDriver> NwkLayer<M> {
         self.neighbors.reset();
         self.address_map.clear();
         self.routing.clear();
+        self.source_route_table.clear();
         // Conflict work belongs to the network being left: an address-conflict
         // announcement names an address this device no longer holds, and a
         // deferred PAN identifier switch would retune the radio away from
@@ -623,6 +624,9 @@ impl<M: MacDriver> NwkLayer<M> {
         {
             self.broadcast_tx.clear();
             self.retries.clear();
+            self.route_waits.clear();
+            self.stray_pollers.clear();
+            self.held_broadcast = None;
         };
         self.pending_pan_id_update = None;
         self.pending_channel_change = None;
@@ -1229,6 +1233,9 @@ impl<M: MacDriver> NwkLayer<M> {
             self.neighbors.reset();
             self.address_map.clear();
             self.routing.clear();
+            self.source_route_table.clear();
+            #[cfg(feature = "adaptive-policy")]
+            self.mtorr.forget_history();
             self.security = security::Context::new();
             self.joined = false;
             self.pending_conflicts.clear();
@@ -1236,6 +1243,9 @@ impl<M: MacDriver> NwkLayer<M> {
             {
                 self.broadcast_tx.clear();
                 self.retries.clear();
+                self.route_waits.clear();
+                self.stray_pollers.clear();
+                self.held_broadcast = None;
             };
             self.pending_pan_id_update = None;
             self.pending_channel_change = None;
@@ -1644,6 +1654,8 @@ const fn parent_entry(
         age: 0,
         #[cfg(feature = "router")]
         awaiting_link_status: false,
+        #[cfg(feature = "router")]
+        broadcast_pending: false,
         depth: network.depth,
         device_type,
         end_device_timeout: ED_TIMEOUT_ENUM_DEFAULT,

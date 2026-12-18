@@ -705,6 +705,19 @@ enum ApsRxRollback {
     },
 }
 
+/// What the transmission of an acknowledged frame waits for before its
+/// acknowledgement wait starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RouteHold {
+    /// The NWK layer refused the frame while a route discovery for its
+    /// destination runs: the discovery's end.
+    Discovery,
+    /// Nothing: the frame went on air.
+    None,
+    /// The NWK layer keeps the frame until its route is found.
+    Queued,
+}
+
 /// Tracks an outbound APS frame that requested an ACK.
 #[derive(Debug, Clone)]
 struct PendingApsAckEntry {
@@ -712,6 +725,9 @@ struct PendingApsAckEntry {
     active:           bool,
     /// APS counter of the sent frame.
     aps_counter:      u8,
+    /// Whether the transmission this entry waits on waits for a route
+    /// instead, and for what: its acknowledgement wait has not started.
+    awaiting_route:   RouteHold,
     /// Whether an ACK has been received.
     confirmed:        bool,
     /// Destination short address.
@@ -748,6 +764,30 @@ struct PendingApsAckEntry {
 }
 
 impl PendingApsAckEntry {
+    /// Whether the transmission this unconfirmed entry waits on still waits
+    /// for a route ([`RouteHold`]); its acknowledgement wait then restarts
+    /// `now`.
+    fn held_for_route<M>(&mut self, nwk: &NwkLayer<M>, now: u32) -> bool
+    where
+        M: MacDriver,
+    {
+        if self.confirmed {
+            return false;
+        }
+        let destination = ShortAddress::new(self.dst_addr);
+        let queued = nwk.holds_frame_for_route(destination);
+        self.awaiting_route = match self.awaiting_route {
+            _ if queued => RouteHold::Queued,
+            RouteHold::Discovery if nwk.route_discovery_active(destination) => RouteHold::Discovery,
+            RouteHold::Discovery | RouteHold::None | RouteHold::Queued => RouteHold::None,
+        };
+        if self.awaiting_route == RouteHold::None {
+            return false;
+        }
+        self.waiting_since_us = now;
+        true
+    }
+
     /// How long each transmission of this transaction waits for its ACK.
     #[cfg_attr(
         not(feature = "adaptive-indirect"),
@@ -1059,12 +1099,22 @@ impl<M: MacDriver> ApsLayer<M> {
     /// entry is gone, or its durable counter reservation is exhausted, the
     /// retry is dropped and the entry released rather than sent with stale
     /// security.
+    ///
+    /// A transmission that waits for a route discovery (the NWK layer holds
+    /// a frame for its destination, or the entry was kept while the
+    /// discovery runs because the NWK layer could not keep its frame) has not
+    /// gone on air: its wait restarts on every call until it has, so the window
+    /// counts from the real transmission. When the NWK layer dropped the
+    /// frames waiting for that destination without a route
+    /// ([`zigbee_nwk::NwkLayer::take_route_wait_failure`]), the entries that
+    /// waited fail at once instead of retrying through further discoveries.
     #[inline]
     pub fn age_ack_table(&mut self) -> heapless::Vec<ApsRetransmission, APS_ACK_TABLE_SIZE> {
         let now = self.nwk.mac().monotonic_micros();
+        self.fail_transactions_without_route(now);
         let mut due = [false; APS_ACK_TABLE_SIZE];
         for (entry, is_due) in self.ack_table.iter_mut().zip(due.iter_mut()) {
-            if !entry.active {
+            if !entry.active || entry.held_for_route(&self.nwk, now) {
                 continue;
             }
             if entry.confirmed {
@@ -1391,6 +1441,26 @@ impl<M: MacDriver> ApsLayer<M> {
         victim
     }
 
+    /// Fail at once the acknowledged unicasts that waited for a route the
+    /// NWK layer dropped their frames without
+    /// ([`zigbee_nwk::NwkLayer::take_route_wait_failure`]): the entry runs
+    /// out of retries `now`.
+    fn fail_transactions_without_route(&mut self, now: u32) {
+        while let Some(failed) = self.nwk.take_route_wait_failure() {
+            for entry in self.ack_table.iter_mut().filter(|entry| {
+                entry.active
+                    && !entry.confirmed
+                    && entry.awaiting_route != RouteHold::None
+                    && entry.dst_addr == failed.get()
+            }) {
+                log::info!("[APS] No route to 0x{:04X}: counter={} fails", entry.dst_addr, entry.aps_counter);
+                entry.awaiting_route = RouteHold::None;
+                entry.retries = 0;
+                entry.waiting_since_us = now.wrapping_sub(entry.wait_us());
+            }
+        }
+    }
+
     /// Look up a live duplicate-rejection entry.
     ///
     /// `fragmented` selects the transaction kind: an unfragmented frame and a
@@ -1467,6 +1537,16 @@ impl<M: MacDriver> ApsLayer<M> {
     #[must_use = "the table is only read"]
     pub fn is_known_duplicate(&self, src_addr: u16, aps_counter: u8) -> bool {
         self.find_duplicate(src_addr, aps_counter, false).is_some()
+    }
+
+    /// The ACK entry at `registered` (just registered) belongs to a frame the
+    /// NWK layer refused while a route discovery for its destination runs: it
+    /// waits for the discovery's end before its acknowledgement wait
+    /// starts, and its retransmission then takes the route found.
+    pub(crate) fn keep_ack_for_route_discovery(&mut self, registered: Option<usize>) {
+        if let Some(entry) = registered.and_then(|index| self.ack_table.get_mut(index)) {
+            entry.awaiting_route = RouteHold::Discovery;
+        }
     }
 
     /// Every group-addressed data frame is delivered upward
@@ -1624,9 +1704,15 @@ impl<M: MacDriver> ApsLayer<M> {
             self.next_ack_generation = 1;
         }
         let now = self.nwk.mac().monotonic_micros();
+        let awaiting_route = if self.nwk.holds_frame_for_route(ShortAddress::new(dst_addr)) {
+            RouteHold::Queued
+        } else {
+            RouteHold::None
+        };
         let entry = PendingApsAckEntry {
             active: true,
             aps_counter,
+            awaiting_route,
             confirmed: false,
             dst_addr,
             generation,

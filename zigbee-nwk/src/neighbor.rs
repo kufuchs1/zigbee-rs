@@ -106,6 +106,10 @@ pub struct Entry {
     /// (§3.6.3.4.3). Cleared by that Link Status and by a MAC `NoAck` to it.
     #[cfg(feature = "router")]
     pub awaiting_link_status: bool,
+    /// This sleepy child has not yet polled for the broadcast to all devices
+    /// held for it (module `sleepy_broadcast`).
+    #[cfg(feature = "router")]
+    pub broadcast_pending: bool,
     /// Network depth of the neighbor.
     pub depth: u8,
     /// Device type.
@@ -237,6 +241,8 @@ impl Entry {
             age: 0,
             #[cfg(feature = "router")]
             awaiting_link_status: false,
+            #[cfg(feature = "router")]
+            broadcast_pending: false,
             depth: 0,
             device_type: DeviceType::Unknown,
             end_device_timeout: ED_TIMEOUT_ENUM_DEFAULT,

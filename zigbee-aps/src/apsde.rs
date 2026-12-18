@@ -3005,6 +3005,16 @@ impl<M: MacDriver> ApsLayer<M> {
                 }
                 Ok(DataConfirm::success(req, aps_counter))
             },
+            // An acknowledged frame the NWK layer could not keep while the
+            // route discovery for its destination runs: its retransmission
+            // takes the route found.
+            Err(NwkStatus::RouteDiscoveryFailed)
+                if req.tx_options.ack_request() && self.nwk.route_discovery_active(nwk_dst) =>
+            {
+                let index = self.register_ack_pending(aps_counter, nwk_dst.get(), frame);
+                self.keep_ack_for_route_discovery(index);
+                Ok(DataConfirm::success(req, aps_counter))
+            },
             Err(nwk_err) => {
                 log::warn!("APSDE-DATA.request failed: NWK error {nwk_err:?}");
                 Err(nwk_status_to_aps(nwk_err))
@@ -3152,6 +3162,14 @@ impl<M: MacDriver> ApsLayer<M> {
                     let _: Option<usize> =
                         self.register_secured_ack_pending(aps_counter, nwk_dst.get(), plaintext, retry_security);
                 }
+                Ok(DataConfirm::success(req, aps_counter))
+            },
+            // See `send_plain_data`.
+            Err(NwkStatus::RouteDiscoveryFailed)
+                if req.tx_options.ack_request() && self.nwk.route_discovery_active(nwk_dst) =>
+            {
+                let index = self.register_secured_ack_pending(aps_counter, nwk_dst.get(), plaintext, retry_security);
+                self.keep_ack_for_route_discovery(index);
                 Ok(DataConfirm::success(req, aps_counter))
             },
             Err(nwk_err) => Err(nwk_status_to_aps(nwk_err)),
@@ -4041,6 +4059,10 @@ mod tests {
     const PARENT_IEEE: IeeeAddress = [0x40; 8];
     #[cfg(feature = "router")]
     const UNIQUE_TCLK: AesKey = [0x5C; 16];
+
+    /// Several hops away, without a route.
+    #[cfg(feature = "router")]
+    const UNROUTED: ShortAddress = ShortAddress::new(0x7A31);
     const LOCAL_SHORT: ShortAddress = ShortAddress::new(0x1111);
     const CHILD_SHORT: ShortAddress = ShortAddress::new(0x2222);
     #[cfg(feature = "router")]
@@ -8916,6 +8938,107 @@ mod tests {
         }
         assert_eq!(aps.ack_status(lost_handle), None, "retries exhausted");
         assert_eq!(aps.last_ack_handle(), None);
+    }
+
+    /// An acknowledged unicast to `destination` from the coordinator.
+    #[cfg(feature = "router")]
+    fn acknowledged_unicast(destination: ShortAddress) -> DataRequest<'static> {
+        DataRequest {
+            dst_addr_mode:  ApsAddressMode::Short,
+            dst_address:    ApsAddress::Short(destination),
+            dst_endpoint:   0x01,
+            profile_id:     0x0104,
+            cluster_id:     0x0006,
+            src_endpoint:   0x01,
+            payload:        &[0x01, 0x02],
+            tx_options:     ApsTxOptions::new().with_ack_request(true),
+            radius:         0,
+            alias_src_addr: None,
+            alias_seq:      None,
+        }
+    }
+
+    /// A coordinator that has no route to anything.
+    #[cfg(feature = "router")]
+    fn routeless_coordinator() -> ApsLayer<mock::Mac> {
+        let mut aps = aps_node(DeviceType::Coordinator, ShortAddress::COORDINATOR);
+        aps.nwk_mut().nib_mut().parent_address = ShortAddress::BROADCAST;
+        aps
+    }
+
+    /// The field failure: an acknowledged unicast to a device without a
+    /// route failed at once while the discovery ran. Now it waits for the
+    /// route (`ncp-capacity`: in the NWK route wait queue), and its
+    /// acknowledgement wait counts from the transmission over the route
+    /// found.
+    #[test]
+    #[cfg(feature = "ncp-capacity")]
+    fn an_acknowledged_unicast_waits_for_its_route_and_then_for_its_ack() {
+        let mut aps = routeless_coordinator();
+        let free = aps.ack_slots_free();
+        assert_ok!(block_on(aps.apsde_data_request(&acknowledged_unicast(UNROUTED))), "accepted");
+        assert_eq!(aps.ack_slots_free(), free.saturating_sub(1));
+        assert!(aps.nwk().holds_frame_for_route(UNROUTED));
+
+        // The discovery takes longer than an ACK window: no retry meanwhile.
+        advance_aps_clock(&mut aps, crate::APS_ACK_WAIT_DURATION_US.saturating_mul(2));
+        assert!(aps.age_ack_table().is_empty(), "nothing went out yet");
+
+        assert_ok!(aps.nwk_mut().restore_route(UNROUTED, ShortAddress::new(0x1001), 2));
+        block_on(aps.nwk_mut().process_pending_routing());
+        assert!(!aps.nwk().holds_frame_for_route(UNROUTED), "sent over the route found");
+        let _: heapless::Vec<crate::ApsRetransmission, { crate::APS_ACK_TABLE_SIZE }> = aps.age_ack_table();
+        advance_aps_clock(&mut aps, crate::APS_ACK_WAIT_DURATION_US - 1);
+        assert!(aps.age_ack_table().is_empty(), "a full window from the transmission");
+        advance_aps_clock(&mut aps, 1);
+        assert_eq!(aps.age_ack_table().len(), 1, "then the retry");
+    }
+
+    /// A frame whose route is not found in time fails its APS transaction at
+    /// once, instead of retrying through further discoveries.
+    #[test]
+    #[cfg(feature = "ncp-capacity")]
+    fn an_acknowledged_unicast_without_a_route_fails_cleanly() {
+        use zigbee_nwk::route_wait::ROUTE_WAIT_MAX_US;
+        let mut aps = routeless_coordinator();
+        let free = aps.ack_slots_free();
+        assert_ok!(block_on(aps.apsde_data_request(&acknowledged_unicast(UNROUTED))));
+        advance_aps_clock(&mut aps, ROUTE_WAIT_MAX_US);
+        block_on(aps.nwk_mut().process_pending_routing());
+        assert!(aps.age_ack_table().is_empty(), "no retransmission");
+        assert_eq!(aps.ack_slots_free(), free, "the transaction ended");
+        assert_eq!(aps.consecutive_ack_failures(), 1, "as a delivery failure");
+    }
+
+    /// A frame the NWK layer cannot keep (its route wait queue is full, or a
+    /// router image has none) while the discovery for its destination runs
+    /// keeps its APS transaction: the acknowledgement wait starts when the
+    /// discovery ends, and the retransmission takes the route found.
+    #[test]
+    #[cfg(feature = "router")]
+    fn an_acknowledged_unicast_refused_during_discovery_keeps_its_transaction() {
+        use zigbee_nwk::{route_wait::MAX_ROUTE_WAITS, routing::ROUTE_DISCOVERY_TIMEOUT_US};
+        let mut aps = routeless_coordinator();
+        for offset in (0_u16..).take(MAX_ROUTE_WAITS) {
+            let other = ShortAddress::new(0x6000 + offset);
+            assert_ok!(block_on(aps.apsde_data_request(&acknowledged_unicast(other))));
+        }
+        let free = aps.ack_slots_free();
+        assert_ok!(block_on(aps.apsde_data_request(&acknowledged_unicast(UNROUTED))), "kept");
+        assert!(!aps.nwk().holds_frame_for_route(UNROUTED), "not in the NWK queue");
+        assert!(aps.nwk().route_discovery_active(UNROUTED));
+        assert_eq!(aps.ack_slots_free(), free.saturating_sub(1), "its APS ACK is waited for");
+
+        advance_aps_clock(&mut aps, crate::APS_ACK_WAIT_DURATION_US * 2);
+        assert!(aps.age_ack_table().iter().all(|due| due.dst_addr != UNROUTED), "held while the discovery runs");
+        assert_ok!(aps.nwk_mut().restore_route(UNROUTED, ShortAddress::new(0x1001), 2));
+        advance_aps_clock(&mut aps, ROUTE_DISCOVERY_TIMEOUT_US);
+        aps.nwk_mut().tick_router_maintenance(1);
+        assert!(!aps.nwk().route_discovery_active(UNROUTED), "the discovery ended");
+        let _: heapless::Vec<crate::ApsRetransmission, { crate::APS_ACK_TABLE_SIZE }> = aps.age_ack_table();
+        advance_aps_clock(&mut aps, crate::APS_ACK_WAIT_DURATION_US);
+        let due = aps.age_ack_table();
+        assert!(due.iter().any(|retry| retry.dst_addr == UNROUTED), "retransmitted after the discovery");
     }
 
     /// With the coordinator NCP's NWK retry queue (`ncp-capacity`), a

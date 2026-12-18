@@ -500,6 +500,24 @@ Either way a route goes when it fails: a next hop that does not acknowledge
 link or source route failure), a newer Route Reply or Route Record, the
 device leaving. A MAC failure on a source-routed frame drops the source route.
 
+Source routes have three more limits:
+
+- **A direct destination is never source-routed:** an end-device child, or a
+  neighbour whose link is confirmed both ways, gets the frame directly (a
+  sleepy child through the indirect queue), whatever path a Route Record left.
+  The Trust Center's Update-Device hooks drop a path that went stale: a join
+  through a parent drops a path whose last relay is another router, a "device
+  left" from the parent a path ends at drops that path, and a device that
+  associates or rejoins as this node's child loses its path too.
+- **A path that would not fit is left out:** 2 + 2n bytes for n relays,
+  plus the auxiliary header and MIC of a secured frame, may not take the NWK
+  frame past the 116 bytes a MAC frame carries. Such a frame takes the
+  routing table or a route discovery instead; the path stays. The check takes
+  the relay count from the table, so it holds for any relay limit.
+- **Reset and stop clear them:** `nlme_reset(false)` (leave, formation,
+  restore) and `stop_concentrator` clear the source route table and the
+  many-to-one pacing's errors, failures and last Route Record.
+
 ### NWK retry queue (coordinator NCP)
 
 A unicast whose next hop did not acknowledge it after the MAC's own retries
@@ -537,6 +555,41 @@ a router link ignored for up to 15 s and the next frame's Route Request.
   broadcast schedule, so the receive loop keeps running in between; the whole
   span stays well inside the 1.5 s an APS sender waits for its ACK. A leave
   or reset drops the waiting frames.
+
+### Waiting for a route (coordinator NCP)
+
+A unicast this device originates to a destination it has no route to starts a
+route discovery. Before, the frame failed at once, and so did every further
+frame to it while the discovery ran; the host's retries 0.1 s apart failed the
+same way. Now a frame whose sender learns its outcome end to end (APS data
+that asks for an APS ACK, through `nlde_data_request_retrying`) waits in
+`zigbee_nwk::route_wait`, as `EmberZNet` buffers a frame during its discovery,
+and its confirm says "accepted":
+
+- It goes on air at the first maintenance pass after a route, a direct link
+  or a source route leads there. Further frames to the destination share the
+  discovery.
+- It waits at most 2.5 s (`ROUTE_WAIT_MAX_US`), never past its discovery, so
+  a failure reaches a host that waits 3 s. When the discovery ends without a
+  route, or the time is up, it is dropped, counted
+  (`NwkCounters::route_wait_failures`) and its destination reported once
+  (`take_route_wait_failure`): the APS layer fails the acknowledged unicasts
+  that waited for it at once.
+- The APS layer counts an entry's acknowledgement wait from the frame's real
+  transmission (`holds_frame_for_route`), and a retransmission takes the route
+  found.
+- A discovery a Route Reply answered stays active for its 10 s, so that a
+  better reply can still replace the route; once its destination is
+  unroutable again (a Network Status, a forced rediscovery), it no longer
+  counts and the next frame starts a new one.
+- `MAX_ROUTE_WAITS`: 4 frames with `ncp-capacity` (2 compact), none in a
+  router image. A full queue, or a frame too long to keep, is refused as
+  before. A leave or reset drops the waiting frames.
+
+`NwkLayer::force_route_discovery` drops the route (not a many-to-one one) and
+the source route to a destination this node does not reach directly, so the
+next frame starts a discovery and waits for it: `EmberZNet`'s
+`APS_OPTION_FORCE_ROUTE_DISCOVERY`, which bellows sets on zigpy's retries.
 
 ## Neighbor Table
 
@@ -930,6 +983,39 @@ to it. That time is a lower bound kept with one MAC-clock mark, moved at
 every aging pass and every (re)arm, so a child whose window has elapsed is
 not vouched for even before the next aging pass. The aging pass remains the
 only removal path (coupled-state cleanup and the host departure event).
+
+### Polls from devices that are no children (parent side)
+
+A parent drops a child without telling it: its End Device Timeout runs out,
+a restored child that never confirmed itself is yielded at a Parent Announce,
+a child that moved is evicted. Such a device keeps polling, and the MAC
+acknowledges each poll, so it believes its parent alive. As an `EmberZNet`
+parent does, `service_child_data_request` answers a poll with a short source
+of this PAN that is no child and has nothing queued with a NWK-secured Leave
+(request, rejoin, radius 1): it waits in the indirect queue with Frame
+Pending armed and goes out at the device's next poll, which rejoins
+(`zigbee_nwk::stray_poll`). One Leave per source per 30 s; the last 8 sources
+are remembered; `NwkCounters::stray_poll_leaves` counts them. A forged poll
+can cause no more than a rejoin of the device it names. Leaving and resetting
+forget the sources.
+
+### Broadcasts to all devices for sleepy children (parent side)
+
+A broadcast to `0xFFFF` is for every device, sleepy end devices included, but
+a sleepy child does not hear it on air. `EmberZNet` keeps a copy for such
+children for about 7.7 s and hands it out at their polls; a router build does
+the same (`zigbee_nwk::sleepy_broadcast`): the last `0xFFFF` broadcast it
+originated or relayed is held in one slot (once it went on air), each
+authenticated sleepy child gets a pending bit
+(`neighbor::Entry::broadcast_pending`) and Frame Pending armed, and its next
+poll gets the frame, secured afresh like any indirect frame, before its own
+queued frames. The slot expires after the indirect hold
+(`indirect_transmission_timeout_ms`, 7.68 s by default) and a newer `0xFFFF`
+broadcast takes it over; a child the MAC cannot flag gets nothing. A child
+that polls every few seconds (many Tuya and IKEA devices) so follows zigpy's
+channel change (`Mgmt_NWK_Update_req`, five broadcasts to `0xFFFF` 1 s apart)
+instead of losing its parent. Broadcasts to `0xFFFD` and `0xFFFC` are not held.
+A leave or reset drops the slot.
 
 ### Durable child table, Parent Announce and the orphan procedure
 

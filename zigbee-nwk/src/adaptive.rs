@@ -196,6 +196,14 @@ impl MtorrPacer {
         since_last_secs >= policy.min_secs && (errors || failures) && self.last_record_us.is_none()
     }
 
+    /// The routes this pacing counted for are gone (a NWK reset, the
+    /// concentrator stopped): forget the errors, failures and the last Route
+    /// Record, keeping the host's pacing.
+    pub(crate) const fn forget_history(&mut self) {
+        self.restart();
+        self.last_record_us = None;
+    }
+
     /// No pacing, nothing counted.
     pub(crate) const fn new() -> Self {
         Self { delivery_failures: 0, last_record_us: None, policy: None, route_errors: 0 }
@@ -482,6 +490,19 @@ mod tests {
         assert!(!pacer.early_due(20, 100_500_000), "records are still arriving");
         assert!(!pacer.early_due(21, 101_999_999));
         assert!(pacer.early_due(22, 102_000_000), "quiet for two seconds");
+    }
+
+    #[test]
+    fn forgetting_the_history_keeps_only_the_policy() {
+        let mut pacer = MtorrPacer::new();
+        pacer.set_policy(Some(ConcentratorPolicy::new(10, 60, 1, 1)));
+        pacer.note_route_error();
+        pacer.note_delivery_failure();
+        pacer.note_route_record(100_000_000);
+        pacer.forget_history();
+        assert!(!pacer.early_due(30, 100_000_001), "no error and no failure left");
+        pacer.note_route_error();
+        assert!(pacer.early_due(30, 100_000_001), "the policy stays; no Route Record holds it back");
     }
 
     #[test]

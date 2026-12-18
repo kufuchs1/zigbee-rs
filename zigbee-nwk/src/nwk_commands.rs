@@ -432,9 +432,11 @@ impl<M: MacDriver> NwkLayer<M> {
         #[cfg(feature = "router")]
         await_out_of_line!(self.service_broadcast_tx());
 
-        // Retransmit unicasts whose retry wait is over (`crate::retry`).
+        // Retransmit unicasts whose retry wait is over (`crate::retry`),
+        // send those whose route discovery succeeded and drop those whose
+        // discovery failed (`crate::route_wait`).
         #[cfg(feature = "router")]
-        await_out_of_line!(self.service_nwk_retries());
+        await_out_of_line!(self.service_waiting_unicasts());
 
         // Send link status if due
         if self.link_status.due {
@@ -1290,11 +1292,7 @@ impl<M: MacDriver> NwkLayer<M> {
         // Only the serialized payload lives across the transmission below.
         let mut payload = [0_u8; 16];
         let len = {
-            let dst_ieee = if is_unicast_address(dest) {
-                self.find_ieee_by_short(dest).filter(|ieee| *ieee != [0; 8] && *ieee != [0xFF; 8])
-            } else {
-                None
-            };
+            let dst_ieee = if is_unicast_address(dest) { self.find_ieee_by_short(dest) } else { None };
             RouteRequest { command_options: 0x00, route_request_id: rreq_id, dst_addr: dest, path_cost, dst_ieee }
                 .serialize(&mut payload)
         };
@@ -1314,7 +1312,10 @@ impl<M: MacDriver> NwkLayer<M> {
 
 /// Assemble a NWK command, its identifier followed by its payload, in a
 /// buffer of `N` bytes.
-fn command_frame<const N: usize>(cmd_id: NwkCommandId, cmd_payload: &[u8]) -> Result<heapless::Vec<u8, N>, NwkStatus> {
+pub(crate) fn command_frame<const N: usize>(
+    cmd_id: NwkCommandId,
+    cmd_payload: &[u8],
+) -> Result<heapless::Vec<u8, N>, NwkStatus> {
     let mut command = heapless::Vec::new();
     if command.push(u8::from(cmd_id)).is_err() || command.extend_from_slice(cmd_payload).is_err() {
         return Err(NwkStatus::FrameTooLong);
