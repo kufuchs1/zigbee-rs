@@ -417,7 +417,11 @@ proving the key starts over (it lost the key).
 A device the Trust Center already knew, and every rejoin (a member's Trust
 Center rejoin, also one of a restored or legacy device the Trust Center has
 no record of), is never removed for it. The count and the proof live in
-RAM: a delivery a reboot interrupted is resent without a bound.
+RAM: a delivery a reboot interrupted is resent without a bound, also to a
+device that proved the key before the reboot but never announced itself.
+Its next frame the coordinator authenticates proves the key again the same
+way and stops those transports, so a device that sends more often than
+every 5 s gets one transport per reboot.
 
 ## BDB Attributes
 

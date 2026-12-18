@@ -2459,11 +2459,16 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
 
     /// Note the originator of a frame the coordinator authenticated under
     /// the active network key ([`zigbee_nwk::NwkLayer::take_secured_origin`],
-    /// once per received frame): a new admission awaiting its first use of the
-    /// key ([`KeyAttempt`]) that originated it holds the key. It is sent the
-    /// key no more and is not removed, also when its announcement was lost
-    /// and the coordinator hears it only through a router. RAM only: nothing
-    /// is stored, the intent stays open until the device announces itself.
+    /// once per received frame): a device that is sent the network key
+    /// ([`KeyAttempt`]) and originated it holds the key. That is a new
+    /// admission awaiting its first use of the key, or a device whose open
+    /// intent resumed its unbounded transports after a reboot. It is sent the
+    /// key no more and a new admission is not removed, also when its
+    /// announcement was lost and the coordinator hears it only through a
+    /// router. RAM only: nothing is stored, the intent stays open until the
+    /// device announces itself, so after a reboot the device is sent the key
+    /// again until its next noted frame (one transport for a device that
+    /// talks more often than every 5 s).
     ///
     /// The frame names the device by the short address its admission reported
     /// (the association's Update-Device), never by another, and by its IEEE
@@ -2485,16 +2490,19 @@ impl<S: TrustCenterDeviceStore> TrustCenterRuntime<S> {
     where
         M: MacDriver,
     {
-        // Called for every secured frame: nothing to look up while no new
-        // admission awaits its proof (the common case).
-        if !self.initial_key_attempts.iter().any(|attempt| attempt.bounded() && !attempt.proved()) {
+        // Called for every secured frame: nothing to look up while no
+        // device that is sent the key awaits its proof (the common case).
+        // A new admission's bounded transports and the unbounded ones that
+        // resume an open intent after a reboot are proved alike: the stored
+        // intent below decides which device a frame can prove.
+        if !self.initial_key_attempts.iter().any(|attempt| !attempt.proved()) {
             return;
         }
         let Some(state) = live_ref(&self.state, self.live) else {
             return;
         };
         let mapped = device.aps().nwk().find_ieee_by_short(origin.short);
-        for attempt in self.initial_key_attempts.iter_mut().filter(|attempt| attempt.bounded() && !attempt.proved()) {
+        for attempt in self.initial_key_attempts.iter_mut().filter(|attempt| !attempt.proved()) {
             let address = attempt.address;
             let named = origin.ieee.map_or_else(|| mapped.is_none_or(|known| known == address), |ieee| ieee == address);
             if named
@@ -5771,6 +5779,36 @@ mod tests {
         assert_eq!(device.mac().tx_history().len(), 1, "the key at once");
         device.mac_mut().clear_tx_history();
         assert_removed_at_15_s(&mut runtime, &mut device, 0);
+    }
+
+    /// A proved device whose intent stays open (it never announced
+    /// itself) is sent the key again after a reboot, without a bound: the
+    /// proof was in RAM. Its next relayed frame proves the key again, and
+    /// the transports stop, as they did before the reboot.
+    #[test]
+    fn a_relayed_frame_after_a_reboot_stops_the_resumed_transports() {
+        let (mut device, _) = coordinator_with_security_store();
+        lenient(&mut device);
+        let mut runtime = TrustCenterRuntime::new(RamTrustCenterDeviceStore::new());
+        let child = ShortAddress::new(0x23D9);
+        admit_behind_router(&mut runtime, &mut device, child);
+        runtime.note_secured_origin(&device, SecuredOrigin::new(child, None, true));
+        run_seconds(&mut runtime, &mut device, 20);
+        assert!(device.mac().tx_history().is_empty(), "proved: no transport");
+
+        let store = mem::take(runtime.store_mut());
+        runtime = TrustCenterRuntime::new(store);
+        assert_ok!(block_on(runtime.initialize(&mut device)));
+        run_seconds(&mut runtime, &mut device, 1);
+        assert_eq!(device.mac().tx_history().len(), 1, "the open intent resumes: the key once");
+        runtime.note_secured_origin(&device, SecuredOrigin::new(child, None, true));
+        device.mac_mut().clear_tx_history();
+        run_seconds(&mut runtime, &mut device, 60);
+        assert!(device.mac().tx_history().is_empty(), "proved again: no more transports");
+        let stored = assert_some!(stored_device(runtime.store_mut(), CHILD_B));
+        assert!(stored.network_key_pending && !stored.removal_pending, "the intent stays open");
+        assert_ok!(runtime.handle_device_announce(&device, CHILD_B, child, 0x80));
+        assert!(!assert_some!(stored_device(runtime.store_mut(), CHILD_B)).network_key_pending, "announced");
     }
 
     /// The host was told of no removal.
