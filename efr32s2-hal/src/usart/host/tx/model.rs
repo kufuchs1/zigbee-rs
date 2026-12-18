@@ -123,6 +123,13 @@ impl LdmaModel {
         self.chen = 0;
     }
 
+    /// Another channel (`channel`) stopped with an error: `IF.ERROR` with
+    /// `STATUS.CHERROR` naming it; the transmit channel runs on.
+    pub(in crate::usart::host) const fn fail_other(&mut self, channel: u32) {
+        self.flags |= IF_ERROR;
+        self.status = channel << STATUS_CHERROR_SHIFT;
+    }
+
     /// An interrupt flag is set (`IF`).
     pub(in crate::usart::host) const fn interrupting(&self) -> bool { self.flags != 0 }
 

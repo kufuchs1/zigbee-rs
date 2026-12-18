@@ -172,7 +172,8 @@ impl<B: Bus> Channel for Dma<B> {
 /// bits of `others` (the receive channel's), releases a finished transfer
 /// and starts the next ([`Transmitter::done`]), and recovers from an error
 /// ([`Transmitter::error`]). The flags of `others` that were set, for the
-/// caller.
+/// caller, and `IF.ERROR` when the error was another channel's (the
+/// caller's to handle).
 #[cfg_attr(ram_isr, unsafe(link_section = ".ram_isr"))]
 pub(in crate::usart::host) fn service<B, const N: usize>(
     dma: &mut Dma<B>,
@@ -192,9 +193,14 @@ where
     if flags & BIT != 0 {
         transmitter.done(ring, dma, now);
     }
+    let mut theirs = flags & others;
     if flags & IF_ERROR != 0 {
         let channel_of_error = (dma.0.read(STATUS) >> STATUS_CHERROR_SHIFT) & STATUS_CHERROR_MASK;
-        transmitter.error(ring, dma, now, channel_of_error == HOST_TX_CHANNEL);
+        let ours = channel_of_error == HOST_TX_CHANNEL;
+        transmitter.error(ring, dma, now, ours);
+        if !ours {
+            theirs |= IF_ERROR;
+        }
     }
-    flags & others
+    theirs
 }

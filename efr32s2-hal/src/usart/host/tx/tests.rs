@@ -452,6 +452,22 @@ fn an_ldma_error_restarts_the_rest_of_the_transfer() {
 }
 
 #[test]
+fn an_ldma_error_of_the_receive_channel_is_handed_on_and_the_transmitter_runs_on() {
+    let mut link = Link::dma(BAUD);
+    let frame = bytes(0x50, 16);
+    assert_eq!(link.try_write(&frame), 16);
+    let mut wire: Vec<u8> = (0..6_u32).filter_map(|_| link.character()).collect();
+    assert!(link.raise_rx_ldma_error(), "the receive channel's error goes to the LDMA handler");
+    wire.extend(drain(&mut link, 200));
+    assert_eq!(wire, frame, "the transfer in flight is not the receiver's");
+    // An error of the transmit channel stays the transmitter's own.
+    assert_eq!(link.try_write(&frame), 16);
+    let _first = link.character();
+    link.raise_ldma_error();
+    assert!(!Link::interrupt(BAUD).raise_rx_ldma_error(), "no LDMA transmitter");
+}
+
+#[test]
 fn a_full_ring_takes_what_fits_and_the_writer_offers_the_rest_again() {
     for mut link in [Link::dma(BAUD), Link::interrupt(BAUD)] {
         let big = bytes(0, TX_RING.strict_add(700));

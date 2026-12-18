@@ -19,7 +19,10 @@ use super::{
         service_irq,
     },
 };
-use crate::delay::us_to_cycles;
+use crate::{
+    delay::us_to_cycles,
+    ldma::{HOST_RX_CHANNEL, IF_ERROR},
+};
 use core::mem;
 
 /// The host link's transmitter off the target, for a product's host tests.
@@ -120,6 +123,19 @@ impl Link {
             dma.bus_mut().fail();
             service(dma, &self.transmitter, &self.ring, self.now, 0);
         }
+    }
+
+    /// The LDMA stops the receive channel with an error (`IF.ERROR`,
+    /// `STATUS.CHERROR` naming it); its interrupt runs. Whether the
+    /// transmitter's part of the interrupt hands the error on (the `LDMA`
+    /// handler latches it for `Uart::rx_dma_failed`); the transmit channel
+    /// runs on. Nothing for the interrupt transmitter.
+    #[inline]
+    pub fn raise_rx_ldma_error(&mut self) -> bool {
+        self.dma.as_mut().is_some_and(|dma| {
+            dma.bus_mut().fail_other(HOST_RX_CHANNEL);
+            service(dma, &self.transmitter, &self.ring, self.now, 0) & IF_ERROR != 0
+        })
     }
 
     /// The LDMA channel stops moving bytes and raises nothing until it is
