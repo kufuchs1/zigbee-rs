@@ -590,8 +590,8 @@ impl HostEvents {
 /// join, of a device the Trust Center had no record of, or only the
 /// provisioned key of a device that never joined) gets
 /// [`MAX_INITIAL_NETWORK_KEY_DELIVERIES`] transports; one that has not
-/// proved the key by then (no announcement, no NWK-secured frame: a wrong
-/// install-code key, a device that went away) is removed
+/// proved the key by then (no announcement, no NWK-secured frame of its own
+/// heard: a wrong install-code key, a device that went away) is removed
 /// ([`TrustCenterRuntime::resume_network_key`]) instead of being sent the key
 /// every [`INITIAL_NETWORK_KEY_RETRY_US`] for good. A device the Trust Center
 /// already knew, and every rejoin (a member's Trust Center rejoin, a
@@ -4437,7 +4437,9 @@ where
 /// Whether `address` sent an NWK frame this coordinator authenticated under
 /// the active network key since its admission dropped its replay floors
 /// ([`forget_earlier_nwk_floor`]): it holds the network key, even if its
-/// announcement was lost.
+/// announcement was lost. Only a frame heard from the device itself counts:
+/// NWK security is hop by hop, so one a router relayed carries the router's
+/// address and counter, not the device's.
 fn used_network_key<M>(device: &ZigbeeDevice<M>, address: IeeeAddress) -> bool
 where
     M: MacDriver,

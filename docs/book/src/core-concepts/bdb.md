@@ -386,10 +386,11 @@ only the key provisioned for it before it ever joined) gets three
 transports (0, 5 and 10 s); one that has not used the key by 15 s (a wrong
 install-code key, a device that went away) is removed: a Remove-Device to
 its router parent, or the removal of a child of the coordinator, as when a
-required link-key exchange times out. A device that sent a frame the
-coordinator authenticated under the network key holds it and is not
-removed, even when its announcement was lost: it keeps being sent the key
-until it announces itself. A device the Trust Center already knew, and
+required link-key exchange times out. A device the coordinator heard send
+a frame of its own secured with the network key (heard directly: NWK
+security is hop by hop, so a frame a router relayed proves only the router)
+holds it and is not removed, even when its announcement was lost: it keeps
+being sent the key until it announces itself. A device the Trust Center already knew, and
 every rejoin (a member's Trust Center rejoin, also one of a restored or
 legacy device the Trust Center has no record of), is never removed for it.
 The count lives in RAM: a delivery a reboot interrupted is resent without a
