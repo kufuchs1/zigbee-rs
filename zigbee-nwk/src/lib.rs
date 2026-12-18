@@ -774,11 +774,23 @@ struct RxFrame {
     /// Lifecycle outcome of the NWK command in the frame, collected with
     /// [`take_command_outcome`](NwkLayer::take_command_outcome).
     command_outcome: Option<nlde::NwkCommandOutcome>,
+    /// The originator of the frame, if it was NWK-secured under the active
+    /// network key, collected with
+    /// [`take_secured_origin`](NwkLayer::take_secured_origin).
+    #[cfg(feature = "router")]
+    secured_origin:  Option<nlde::SecuredOrigin>,
 }
 
 impl RxFrame {
     /// No frame received yet.
-    const fn new() -> Self { Self { authenticated: false, command_outcome: None } }
+    const fn new() -> Self {
+        Self {
+            authenticated: false,
+            command_outcome: None,
+            #[cfg(feature = "router")]
+            secured_origin: None,
+        }
+    }
 }
 
 #[expect(
@@ -2724,6 +2736,20 @@ impl<M: MacDriver> NwkLayer<M> {
     #[cfg(not(feature = "router"))]
     #[inline]
     pub const fn take_route_wait_failure(&mut self) -> Option<ShortAddress> { None }
+
+    /// Collect the originator of the frame the last
+    /// [`process_incoming_nwk_frame`] call authenticated under the active
+    /// network key ([`nlde::SecuredOrigin`]), if it was so secured: a frame
+    /// for this device, a broadcast or one this router relays.
+    ///
+    /// Call it after that call, as [`Self::take_command_outcome`]: the call
+    /// clears the slot on entry, so an earlier frame's originator never
+    /// passes for a later frame's.
+    ///
+    /// [`process_incoming_nwk_frame`]: Self::process_incoming_nwk_frame
+    #[cfg(feature = "router")]
+    #[inline]
+    pub const fn take_secured_origin(&mut self) -> Option<nlde::SecuredOrigin> { self.rx_frame.secured_origin.take() }
 
     /// Age the neighbour cache on a non-routing end device.
     ///

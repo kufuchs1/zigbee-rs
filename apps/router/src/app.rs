@@ -3503,8 +3503,15 @@ where
         self.service_trust_center_replay_retirements()?;
         self.complete_pending_security_indication_durability().await?;
         let events = self.coordinator.core.step_deferred_factory_reset_mode::<true>().await?;
+        // The originator of the step's one received frame, if NWK security
+        // protected it: a new admission that sent it holds the network key,
+        // also when a router relayed it.
+        let secured_origin = self.coordinator.node_mut().device_mut().aps_mut().nwk_mut().take_secured_origin();
         if !self.coordinator.factory_reset_pending() {
             self.ensure_trust_center_initialized().await?;
+            if let Some(origin) = secured_origin {
+                self.trust_center.note_secured_origin(self.coordinator.node().device(), origin);
+            }
             self.handle_security_events(&events).await?;
             self.service_trust_center_replay_retirements()?;
             self.trust_center.poll(self.coordinator.node_mut().device_mut()).await?;
