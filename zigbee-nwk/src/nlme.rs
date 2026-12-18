@@ -626,6 +626,7 @@ impl<M: MacDriver> NwkLayer<M> {
             self.retries.clear();
             self.route_waits.clear();
             self.stray_pollers.clear();
+            self.held_broadcast = None;
         };
         self.pending_pan_id_update = None;
         self.pending_channel_change = None;
@@ -1244,6 +1245,7 @@ impl<M: MacDriver> NwkLayer<M> {
                 self.retries.clear();
                 self.route_waits.clear();
                 self.stray_pollers.clear();
+                self.held_broadcast = None;
             };
             self.pending_pan_id_update = None;
             self.pending_channel_change = None;
@@ -1652,6 +1654,8 @@ const fn parent_entry(
         age: 0,
         #[cfg(feature = "router")]
         awaiting_link_status: false,
+        #[cfg(feature = "router")]
+        broadcast_pending: false,
         depth: network.depth,
         device_type,
         end_device_timeout: ED_TIMEOUT_ENUM_DEFAULT,

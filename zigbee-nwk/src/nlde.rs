@@ -4351,12 +4351,17 @@ impl<M: MacDriver> NwkLayer<M> {
             if !(sending.rreq && sending.sent) {
                 sending.handle = self.nib.next_seq();
             }
+            let first = !sending.sent;
             sending.sent = true;
             let frame = sending.frame.clone();
             let handle = sending.handle;
             let request = self.hop_request(ShortAddress::BROADCAST, &frame, handle);
-            if let Err(error) = self.mac.mcps_data(request).await {
-                log::warn!("[NWK] Scheduled broadcast transmission failed: {error:?}");
+            match self.mac.mcps_data(request).await {
+                // A relayed broadcast to all devices is held for the sleepy
+                // children once, at its first transmission.
+                Ok(_) if first => self.hold_for_sleepy_children(&frame),
+                Ok(_) => {},
+                Err(error) => log::warn!("[NWK] Scheduled broadcast transmission failed: {error:?}"),
             }
             let Some(sent) = self.broadcast_tx.entries.get(index) else {
                 break;
@@ -4419,7 +4424,9 @@ impl<M: MacDriver> NwkLayer<M> {
     /// Bookkeeping after a locally originated data frame went to the MAC.
     ///
     /// R22 §3.6.5: a router keeps its own broadcast for passive
-    /// acknowledgement by its router neighbours, like a relayed one. A source
+    /// acknowledgement by its router neighbours, like a relayed one, and a
+    /// broadcast to all devices for its sleepy children
+    /// (module `sleepy_broadcast`). A source
     /// route that just carried a frame is in use; one that failed is dropped,
     /// together with the routing entry, as is a failed many-to-one route.
     #[cfg(feature = "router")]
@@ -4429,6 +4436,7 @@ impl<M: MacDriver> NwkLayer<M> {
         if sent {
             if next_hop == ShortAddress::BROADCAST && self.can_route() {
                 self.track_broadcast(header.src_addr, header.seq_number, frame, header.radius);
+                self.hold_for_sleepy_children(frame);
             }
             if has_source_route {
                 self.source_route_table.note_used(dst_addr);
@@ -12440,6 +12448,164 @@ mod tests {
             "a child of ours polls as ever"
         );
         assert_eq!(parent.indirect.pending_count(child), 0);
+    }
+
+    /// A parent with an authorised sleepy end-device child (`0xE1..`) and an
+    /// authorised end device with its receiver on (`0xE2..`).
+    #[cfg(feature = "router")]
+    fn parent_with_sleepy_and_awake_child() -> Option<(NwkLayer<mock::Mac>, ShortAddress, ShortAddress)> {
+        let mut parent = node(DeviceType::Coordinator, ShortAddress::COORDINATOR);
+        parent.nib.permit_joining = true;
+        let sleepy = parent.handle_child_association([0xE1; 8], 0x80).ok()?;
+        let awake = parent.handle_child_association([0xE2; 8], 0x88).ok()?;
+        (parent.authorize_child(sleepy) && parent.authorize_child(awake)).then_some(())?;
+        parent.mac.clear_indirect_pending_history();
+        Some((parent, sleepy, awake))
+    }
+
+    /// `EmberZNet` keeps a broadcast to all devices for the sleepy children
+    /// and hands it out at their polls; so does this parent, for its own
+    /// broadcast: once per child, a child with its receiver on gets none.
+    #[test]
+    #[cfg(feature = "router")]
+    fn a_broadcast_to_all_devices_waits_for_the_sleepy_childs_poll() {
+        let (mut parent, sleepy, awake) = assert_some!(parent_with_sleepy_and_awake_child());
+        assert_ok!(block_on(parent.nlde_data_request(ShortAddress::BROADCAST, 5, &[0x31], false, false)));
+        let on_air = assert_some!(recorded_frame(&parent, 0));
+        let sleepy_mac = MacAddress::Short(PAN, sleepy);
+        assert!(parent.mac.indirect_pending_history().contains(&(sleepy_mac, true)), "Frame Pending armed");
+        assert!(
+            !parent.mac.indirect_pending_history().iter().any(|&(address, _)| address == MacAddress::Short(PAN, awake)),
+            "a child with its receiver on heard it on air"
+        );
+
+        let delivered = assert_ok!(block_on(parent.service_child_data_request(sleepy_mac)));
+        assert_eq!(delivered, ChildPollOutcome::Delivered {
+            child:        sleepy,
+            more_pending: false,
+            kind:         IndirectFrameKind::Data,
+        });
+        let sent = assert_some!(parent.mac.tx_history().last());
+        assert_eq!(tx_short_dst(sent), Some(sleepy), "the copy goes to the child");
+        assert_eq!(sent.payload.as_slice(), on_air.as_slice(), "the broadcast as it went on air");
+        assert_eq!(parent.mac.indirect_pending_history().last(), Some(&(sleepy_mac, false)));
+
+        let transmissions = parent.mac.tx_history().len();
+        assert_eq!(assert_ok!(block_on(parent.service_child_data_request(sleepy_mac))), ChildPollOutcome::NoData);
+        assert_eq!(parent.mac.tx_history().len(), transmissions, "one copy per child");
+        let awake_poll = MacAddress::Short(PAN, awake);
+        assert_eq!(assert_ok!(block_on(parent.service_child_data_request(awake_poll))), ChildPollOutcome::NoData);
+
+        // A broadcast to the devices with their receiver on is not held.
+        assert_ok!(block_on(parent.nlde_data_request(
+            ShortAddress::BROADCAST_RX_ON_WHEN_IDLE,
+            5,
+            &[0x32],
+            false,
+            false
+        )));
+        assert_eq!(assert_ok!(block_on(parent.service_child_data_request(sleepy_mac))), ChildPollOutcome::NoData);
+    }
+
+    /// The held broadcast goes before the child's own frames; Frame Pending
+    /// stays armed for them.
+    #[test]
+    #[cfg(feature = "router")]
+    fn the_held_broadcast_goes_before_the_childs_own_frames() {
+        let (mut parent, sleepy, _) = assert_some!(parent_with_sleepy_and_awake_child());
+        let own = encode(&frame(NwkFrameType::Data, ShortAddress::COORDINATOR, sleepy), &[0x41]);
+        assert_ok!(parent.enqueue_indirect_for_child(sleepy, &own));
+        assert_ok!(block_on(parent.nlde_data_request(ShortAddress::BROADCAST, 5, &[0x31], false, false)));
+        let broadcast = assert_some!(recorded_frame(&parent, parent.mac.tx_history().len().saturating_sub(1)));
+        assert_eq!(tx_short_dst(assert_some!(parent.mac.tx_history().last())), Some(ShortAddress::BROADCAST));
+
+        let sleepy_mac = MacAddress::Short(PAN, sleepy);
+        let first = assert_ok!(block_on(parent.service_child_data_request(sleepy_mac)));
+        assert_eq!(first, ChildPollOutcome::Delivered {
+            child:        sleepy,
+            more_pending: true,
+            kind:         IndirectFrameKind::Data,
+        });
+        assert_eq!(assert_some!(parent.mac.tx_history().last()).payload.as_slice(), broadcast.as_slice());
+        assert_eq!(parent.mac.indirect_pending_history().last(), Some(&(sleepy_mac, true)));
+        assert_eq!(parent.indirect.pending_count(sleepy), 1, "its own frame still waits");
+
+        let second = assert_ok!(block_on(parent.service_child_data_request(sleepy_mac)));
+        assert_eq!(second, ChildPollOutcome::Delivered {
+            child:        sleepy,
+            more_pending: false,
+            kind:         IndirectFrameKind::Data,
+        });
+        assert_eq!(assert_some!(parent.mac.tx_history().last()).payload.as_slice(), own.as_slice());
+        assert_eq!(parent.indirect.pending_count(sleepy), 0);
+    }
+
+    /// The held broadcast expires after the indirect hold: a later poll gets
+    /// nothing, and Frame Pending is cleared at the expiry.
+    #[test]
+    #[cfg(feature = "router")]
+    fn the_held_broadcast_expires_after_the_indirect_hold() {
+        let (mut parent, sleepy, _) = assert_some!(parent_with_sleepy_and_awake_child());
+        assert_ok!(block_on(parent.nlde_data_request(ShortAddress::BROADCAST, 5, &[0x31], false, false)));
+        let hold_secs = parent.indirect_transmission_timeout_ms().div_ceil(1_000);
+        pass_seconds(&mut parent, hold_secs.saturating_sub(1));
+        assert!(parent.child_awaits_broadcast(sleepy), "still held within the hold");
+        pass_seconds(&mut parent, 1);
+        assert!(!parent.child_awaits_broadcast(sleepy), "expired");
+        let sleepy_mac = MacAddress::Short(PAN, sleepy);
+        assert_eq!(parent.mac.indirect_pending_history().last(), Some(&(sleepy_mac, false)), "Frame Pending cleared");
+        assert_eq!(assert_ok!(block_on(parent.service_child_data_request(sleepy_mac))), ChildPollOutcome::NoData);
+    }
+
+    /// A broadcast to all devices this router relays is held for its sleepy
+    /// children too, as relayed (radius one less).
+    #[test]
+    #[cfg(feature = "router")]
+    fn a_relayed_broadcast_to_all_devices_is_held_for_the_sleepy_children() {
+        let (mut parent, sleepy, _) = assert_some!(parent_with_sleepy_and_awake_child());
+        let incoming = broadcast_from(PEER, 0x23, 5);
+        assert!(block_on(parent.process_incoming_nwk_frame_from(&incoming, 200, Some(PEER))).is_some());
+        assert!(!parent.child_awaits_broadcast(sleepy), "held once it went on air, not before");
+        send_scheduled_relays(&mut parent);
+        let relayed = assert_some!(recorded_frame(&parent, 0));
+
+        let sleepy_mac = MacAddress::Short(PAN, sleepy);
+        assert!(matches!(
+            assert_ok!(block_on(parent.service_child_data_request(sleepy_mac))),
+            ChildPollOutcome::Delivered { kind: IndirectFrameKind::Data, child: _, more_pending: _ }
+        ));
+        let copy = assert_some!(recorded_frame(&parent, parent.mac.tx_history().len().saturating_sub(1)));
+        assert_eq!(copy.as_slice(), relayed.as_slice());
+        let (header, _) = assert_some!(NwkHeader::parse(&copy));
+        assert_eq!((header.src_addr, header.seq_number, header.radius), (PEER, 0x23, 4));
+    }
+
+    /// On a secured network the copy is secured afresh, under a new frame
+    /// counter of this parent, like any indirect frame; leaving drops it.
+    #[test]
+    #[cfg(feature = "router")]
+    fn the_held_broadcast_is_secured_afresh_and_dropped_at_a_reset() {
+        let mut parent = secured_node(DeviceType::Coordinator, ShortAddress::COORDINATOR, [0xC0; 8]);
+        parent.nib.permit_joining = true;
+        let sleepy = assert_ok!(parent.handle_child_association([0xE1; 8], 0x80));
+        assert!(parent.authorize_child(sleepy));
+        assert_ok!(block_on(parent.nlde_data_request(ShortAddress::BROADCAST, 5, &[0x31], true, false)));
+        let on_air = assert_some!(recorded_frame(&parent, 0));
+        let counter_of = |bytes: &[u8]| -> Option<u32> {
+            let (_, header_len) = NwkHeader::parse(bytes)?;
+            Some(bytes.get(header_len..).and_then(NwkSecurityHeader::parse)?.0.frame_counter)
+        };
+
+        let sleepy_mac = MacAddress::Short(PAN, sleepy);
+        assert_ok!(block_on(parent.service_child_data_request(sleepy_mac)));
+        let copy = assert_some!(recorded_frame(&parent, parent.mac.tx_history().len().saturating_sub(1)));
+        assert!(assert_some!(counter_of(&copy)) > assert_some!(counter_of(&on_air)), "a fresh frame counter");
+        assert_eq!(copy.len(), on_air.len());
+
+        assert_ok!(block_on(parent.nlde_data_request(ShortAddress::BROADCAST, 5, &[0x32], true, false)));
+        assert!(parent.child_awaits_broadcast(sleepy));
+        assert_ok!(parent.nlme_reset(false));
+        assert!(parent.held_broadcast.is_none(), "a reset drops it");
     }
 
     /// `secs` seconds pass for `parent`: its clock moves on and its router

@@ -84,6 +84,7 @@ pub mod replay_drops;
 #[cfg(feature = "router")] pub mod route_wait;
 pub mod routing;
 pub mod security;
+#[cfg(feature = "router")] mod sleepy_broadcast;
 #[cfg(feature = "router")] pub mod stray_poll;
 
 use core::mem::offset_of;
@@ -578,6 +579,10 @@ pub struct NwkLayer<M: MacDriver> {
     counters: NwkCounters,
     /// The role this device has in the network.
     device_type: DeviceType,
+    /// The last broadcast to all devices, held for the sleepy children
+    /// (module `sleepy_broadcast`).
+    #[cfg(feature = "router")]
+    held_broadcast: Option<sleepy_broadcast::HeldBroadcast>,
     /// The broadcasts the host originated, and their threshold.
     #[cfg(feature = "adaptive-policy")]
     host_broadcasts: adaptive::HostBroadcasts,
@@ -1716,6 +1721,8 @@ impl<M: MacDriver> NwkLayer<M> {
             concentrator: Concentrator::new(),
             counters: NwkCounters::default(),
             device_type,
+            #[cfg(feature = "router")]
+            held_broadcast: None,
             #[cfg(feature = "adaptive-policy")]
             host_broadcasts: adaptive::HostBroadcasts::new(),
             host_events: host_events::HostNwkEvents::new(),
@@ -2435,7 +2442,18 @@ impl<M: MacDriver> NwkLayer<M> {
             return Ok(ChildPollOutcome::NoData);
         }
         let mut refreshed = [0_u8; nlde::MAX_NWK_FRAME];
-        let (kind, len) = {
+        // The broadcast to all devices held for a sleepy child goes first
+        // (module `sleepy_broadcast`), then its own queued frames.
+        #[cfg(feature = "router")]
+        let broadcast = self.held_broadcast_for(child, &mut refreshed).map_err(|error| {
+            log::warn!("[NWK] Cannot refresh the held broadcast's security: {error:?}");
+            MacError::SecurityError
+        })?;
+        #[cfg(not(feature = "router"))]
+        let broadcast: Option<usize> = None;
+        let (kind, len) = if let Some(len) = broadcast {
+            (IndirectFrameKind::Data, len)
+        } else {
             let Some(frame) = self.indirect.peek(child) else {
                 self.mac.set_indirect_data_pending(source, false)?;
                 return Ok(ChildPollOutcome::NoData);
@@ -2446,7 +2464,8 @@ impl<M: MacDriver> NwkLayer<M> {
             })?;
             (frame.kind(), len)
         };
-        let more_pending = self.indirect.pending_count(child) > 1;
+        let queued = self.indirect.pending_count(child);
+        let more_pending = if broadcast.is_some() { queued > 0 } else { queued > 1 };
         let payload = refreshed.get(..len).ok_or(MacError::FrameTooLong)?;
 
         let result = self
@@ -2464,6 +2483,12 @@ impl<M: MacDriver> NwkLayer<M> {
             return Err(error);
         }
 
+        #[cfg(feature = "router")]
+        if broadcast.is_some() {
+            self.note_held_broadcast_delivered(child);
+            self.mac.set_indirect_data_pending(source, more_pending)?;
+            return Ok(ChildPollOutcome::Delivered { child, more_pending, kind });
+        }
         let remaining_pending = self.indirect.complete_one(child).unwrap_or(false);
         debug_assert_eq!(remaining_pending, more_pending, "the queue changed during the transmission");
         self.mac.set_indirect_data_pending(source, remaining_pending)?;
@@ -2728,10 +2753,16 @@ impl<M: MacDriver> NwkLayer<M> {
             self.neighbors.age_tick();
             let expired_children = self.indirect.age(self.mac.monotonic_micros());
             for child in expired_children {
+                #[cfg(feature = "router")]
+                if self.child_awaits_broadcast(child) {
+                    continue;
+                }
                 if !self.indirect.has_pending(child) {
                     self.clear_frame_pending(child);
                 }
             }
+            #[cfg(feature = "router")]
+            self.expire_held_broadcast();
             let unauthorized = self.neighbors.expire_unauthenticated(UNAUTHENTICATED_CHILD_TIMEOUT_SECS);
             for child in unauthorized {
                 self.counters.children_removed = self.counters.children_removed.wrapping_add(1);
@@ -2954,6 +2985,8 @@ impl<M: MacDriver> NwkLayer<M> {
         write_field!(concentrator, Concentrator::new());
         write_field!(counters, NwkCounters::default());
         write_field!(device_type, device_type);
+        #[cfg(feature = "router")]
+        write_field!(held_broadcast, None);
         #[cfg(feature = "adaptive-policy")]
         write_field!(host_broadcasts, adaptive::HostBroadcasts::new());
         init_field!(host_events, host_events::HostNwkEvents::new);
