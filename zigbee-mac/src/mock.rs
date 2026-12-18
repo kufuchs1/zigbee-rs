@@ -38,7 +38,7 @@ use crate::{
     PlatformServices,
     ScanType,
     frames,
-    pib,
+    pib::{self, MAX_SCAN_DURATION},
     sealed::SealedParent,
 };
 use core::{
@@ -361,8 +361,12 @@ impl Mac {
         self.tx_history.push(record).or(Err(MacError::TransactionOverflow))
     }
 
-    /// The scan's confirm.
+    /// The scan's confirm; a `ScanDuration` above 14 is refused as the
+    /// radio MAC refuses it.
     fn scan(&self, req: &MlmeScanRequest) -> Result<MlmeScanConfirm, MacError> {
+        if req.scan_duration > MAX_SCAN_DURATION {
+            return Err(MacError::InvalidParameter);
+        }
         let pan_descriptors: PanDescriptorList = match req.scan_type {
             ScanType::Ed => return Ok(MlmeScanConfirm::energy(self.scan_energy.clone())),
             // Filter beacons by channel mask.

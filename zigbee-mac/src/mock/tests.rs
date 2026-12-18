@@ -140,6 +140,15 @@ fn the_mock_counts_what_it_sends_and_hands_up() {
     assert_eq!((counted.rx_broadcast, counted.rx_unicast), (1, 0));
 }
 
+/// A `ScanDuration` above 14 is refused, as the radio MAC refuses it.
+#[test]
+fn the_mock_refuses_a_scan_duration_above_14() {
+    let mut mac = Mac::new([0xA0; 8]);
+    let scan = |duration| MlmeScanRequest::new(ChannelMask::new(1 << 15), duration, ScanType::Ed);
+    assert_eq!(ready(mac.mlme_scan(scan(14))).map(|result| result.is_ok()), Some(true));
+    assert_eq!(ready(mac.mlme_scan(scan(15))).map(Result::err), Some(Some(MacError::InvalidParameter)));
+}
+
 /// `set_tx_failures_to` fails only the acknowledged frames to the one
 /// device, as many as asked, and counts them as failed unicasts.
 #[test]
