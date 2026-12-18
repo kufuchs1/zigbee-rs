@@ -11,8 +11,14 @@ use core::{
 };
 use zigbee_types::ShortAddress;
 
-/// Maximum relay hops in a source route (Zigbee spec limit).
-pub const MAX_SOURCE_ROUTE_RELAYS: usize = 8;
+/// Maximum relays in a source route and in a Route Record: 11, as
+/// `EmberZNet` keeps.
+///
+/// The specification's `nwkMaxSourceRoute` defaults to 12. A frame
+/// source-routed over all of them carries a 24-byte subframe
+/// (`ZDP_SOURCE_ROUTE_RESERVE` in zigbee-zdo keeps a ZDP reply below it); a
+/// Route Record of more relays is dropped, a longer route is refused.
+pub const MAX_SOURCE_ROUTE_RELAYS: usize = 11;
 
 /// Maximum number of source route table entries.
 #[cfg(feature = "router")]
