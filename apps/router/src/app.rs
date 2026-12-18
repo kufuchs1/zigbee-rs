@@ -3432,6 +3432,28 @@ where
         self.coordinator.set_green_power_store(store);
     }
 
+    /// Stage the durable removal of the current child `child_address` on
+    /// the host's request (a `Mgmt_Leave_req` to the coordinator for one of
+    /// its children, as zigpy sends to remove a device): the router core
+    /// asks it to leave (NWK Leave request without rejoin, indirect for a
+    /// sleepy child) and evicts it from the live and durable child table,
+    /// also when it never answers (after the bounded attempts). `false` when
+    /// it is not a current child, or its removal or departure is already
+    /// staged.
+    ///
+    /// # Errors
+    ///
+    /// The child store's error, as a [`RouterAppError`].
+    #[inline]
+    pub fn stage_child_removal(&mut self, child_address: &[u8; 8]) -> Result<bool, RouterAppError> {
+        let core = &mut self.coordinator.core;
+        let staged = core.children.stage_removal(&mut core.node, *child_address)?;
+        if staged {
+            core.parts.diagnostics.record(DiagnosticEvent::ChildRemovalStaged { child_address: *child_address });
+        }
+        Ok(staged)
+    }
+
     /// Stage the child removal the Trust Center requested.
     fn stage_pending_trust_center_child_removal(&mut self) -> Result<(), RouterAppError> {
         let Some(child_address) = self.trust_center.pending_local_child_removal(self.coordinator.node().device())
