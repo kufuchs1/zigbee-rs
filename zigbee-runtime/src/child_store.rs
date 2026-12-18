@@ -649,6 +649,20 @@ impl PersistentChildTable {
         Ok(true)
     }
 
+    /// Make `self` a copy of `source` in place: unlike `clone_from` (which
+    /// for the bounded vector builds the copy as a temporary and moves it),
+    /// no second table lands on the stack.
+    fn copy_from(&mut self, source: &Self) {
+        self.children.clear();
+        // Both tables hold at most `MAX_PERSISTED_CHILDREN`: it always fits.
+        if self.children.extend_from_slice(&source.children).is_err() {
+            self.children.clear();
+        }
+        self.extended_pan_id = source.extended_pan_id;
+        self.leave_cascade_pending = source.leave_cascade_pending;
+        self.leave_cascade_rejoin = source.leave_cascade_rejoin;
+    }
+
     /// Decode a version-5 encoded table, validating structure and length.
     ///
     /// # Errors
@@ -657,17 +671,18 @@ impl PersistentChildTable {
     #[inline]
     pub fn decode(bytes: &[u8]) -> Result<Self, Error> { Self::decode_version(bytes, 5) }
 
-    /// Decode a version-2 encoded table.
-    fn decode_v2(bytes: &[u8]) -> Result<Self, Error> { Self::decode_version(bytes, 2) }
-
-    /// Decode a version-3 encoded table.
-    fn decode_v3(bytes: &[u8]) -> Result<Self, Error> { Self::decode_version(bytes, 3) }
-
-    /// Decode a version-4 encoded table.
-    fn decode_v4(bytes: &[u8]) -> Result<Self, Error> { Self::decode_version(bytes, 4) }
-
     /// Decode a table encoded in record `version` (2 to 5).
     fn decode_version(bytes: &[u8], version: u8) -> Result<Self, Error> {
+        let mut table = Self::new([0; 8]);
+        table.decode_version_into(bytes, version)?;
+        Ok(table)
+    }
+
+    /// Decode a table encoded in record `version` (2 to 5) into `self`,
+    /// replacing its contents, without a second table on the stack (the
+    /// journal's scan decodes straight into its cache). On an error `self`
+    /// holds an unspecified, partly decoded table.
+    fn decode_version_into(&mut self, bytes: &[u8], version: u8) -> Result<(), Error> {
         let (extended_pan_id, after_binding) = bytes.split_first_chunk::<8>().ok_or(Error::Corrupt)?;
         let (table_flags, counted) = if version >= 5 {
             let (&flags, after_flags) = after_binding.split_first().ok_or(Error::Corrupt)?;
@@ -687,22 +702,22 @@ impl PersistentChildTable {
         if count.checked_mul(entry_len) != Some(entries.len()) {
             return Err(Error::Corrupt);
         }
-        let mut table = Self::new(*extended_pan_id);
-        table.leave_cascade_pending = table_flags & TABLE_FLAG_LEAVE_CASCADE_PENDING != 0;
-        table.leave_cascade_rejoin = table_flags & TABLE_FLAG_LEAVE_CASCADE_REJOIN != 0;
+        self.children.clear();
+        self.extended_pan_id = *extended_pan_id;
+        self.leave_cascade_pending = table_flags & TABLE_FLAG_LEAVE_CASCADE_PENDING != 0;
+        self.leave_cascade_rejoin = table_flags & TABLE_FLAG_LEAVE_CASCADE_REJOIN != 0;
         if version >= 4 {
             for entry in entries.as_chunks::<CHILD_ENTRY_LEN>().0 {
-                table.push(PersistentChild::decode(entry)?)?;
+                self.push(PersistentChild::decode(entry)?)?;
             }
         } else {
             for entry in entries.as_chunks::<LEGACY_CHILD_ENTRY_LEN>().0 {
                 let child =
                     if version == 3 { PersistentChild::decode_v3(entry)? } else { PersistentChild::decode_v2(entry)? };
-                table.push(child)?;
+                self.push(child)?;
             }
         }
-        table.validate()?;
-        Ok(table)
+        self.validate()
     }
 
     /// Encode into `out`, returning the used length.
@@ -1077,6 +1092,14 @@ struct LocatedTable {
     table:      PersistentChildTable,
 }
 
+impl LocatedTable {
+    /// An empty table at `generation` in `sector`, which the caller fills in
+    /// place.
+    const fn empty(generation: u32, sector: usize) -> Self {
+        Self { generation, sector, table: PersistentChildTable::new([0; 8]) }
+    }
+}
+
 impl<S, const SECTOR_SIZE: usize> ChildTableJournal<S, SECTOR_SIZE> {
     /// Slots of the earlier geometry ([`LEGACY_SLOT_SIZE`]) in one sector,
     /// none where the geometry never changed.
@@ -1112,10 +1135,10 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ChildTableJournal<S, SECTOR_SIZE> {
                 Some(located) => {
                     located.generation = generation;
                     located.sector = sector;
-                    located.table.clone_from(table);
+                    located.table.copy_from(table);
                 },
                 None => {
-                    self.cached = Some(LocatedTable { generation, sector, table: table.clone() });
+                    self.cached.insert(LocatedTable::empty(generation, sector)).table.copy_from(table);
                 },
             }
         } else {
@@ -1228,6 +1251,37 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ChildTableJournal<S, SECTOR_SIZE> {
         }
     }
 
+    /// The best candidate after `passed` (all candidates when `None`): the
+    /// highest generation, the first in scan order among equal ones, of the
+    /// committed records with a valid header and CRC that come after
+    /// `passed` in that order. `buffer` holds each slot as it is read.
+    fn next_candidate(
+        &mut self,
+        buffer: &mut [u8; CHILD_JOURNAL_SLOT_SIZE],
+        passed: Option<(u32, usize)>,
+    ) -> Result<Option<(u32, usize)>, Error> {
+        let mut best: Option<(u32, usize)> = None;
+        let mut index = 0_usize;
+        while let Some((slot_size, sector, slot)) = Self::scan_slot(index) {
+            let this = index;
+            index = index.saturating_add(1);
+            let Some((record, _)) = buffer.split_at_mut_checked(slot_size) else {
+                continue;
+            };
+            self.read_slot(sector, slot, record)?;
+            let Some((generation, _, _)) = record_header(record) else {
+                continue;
+            };
+            let after_passed = passed.is_none_or(|(failed_generation, failed_index)| {
+                generation < failed_generation || (generation == failed_generation && this > failed_index)
+            });
+            if after_passed && best.is_none_or(|(best_generation, _)| generation > best_generation) {
+                best = Some((generation, this));
+            }
+        }
+        Ok(best)
+    }
+
     /// Read `slot` of the logical `sector`, in the geometry of `output.len()`
     /// byte slots, into `output`.
     fn read_slot(&mut self, sector: usize, slot: usize, output: &mut [u8]) -> Result<(), Error> {
@@ -1236,47 +1290,71 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ChildTableJournal<S, SECTOR_SIZE> {
     }
 
     /// Scan both sectors straight into `cached` with one reusable slot
-    /// buffer (HW-04).
+    /// buffer (HW-04), decoding the chosen record in place.
     ///
-    /// Equivalent to decoding every committed record and keeping the first
-    /// one with the highest generation: a candidate is decoded only when its
-    /// generation is strictly newer than the best decoded so far, so an
-    /// equal or older record (decodable or not) can never be selected, and a
-    /// malformed newer record is skipped exactly as before.
+    /// The table is the first record, in scan order, of the highest
+    /// generation among the records that decode: the candidates (committed
+    /// records with a valid header and CRC) are tried from the highest
+    /// generation down, the first in scan order before a later one of the
+    /// same generation, and the first that decodes is kept. A candidate that
+    /// does not decode is passed over exactly as before; it costs one more
+    /// pass over the headers, which only a record with a valid CRC and an
+    /// invalid table makes.
     ///
     /// The slots of the current geometry are scanned first, then those of
     /// the earlier one ([`LEGACY_SLOT_SIZE`]), so a record of the current
     /// geometry wins a tie.
+    ///
+    /// Only the slot buffer is on the stack: the table is decoded straight
+    /// into the cache, not into a temporary that is then moved there (a
+    /// 128-child table is 5.7 KiB, and this scan runs below the deepest
+    /// path of the coordinator NCP's loop).
     #[inline(never)]
     fn scan_into_cache(&mut self) -> Result<(), Error> {
         self.cached = None;
         let mut buffer = [0_u8; CHILD_JOURNAL_SLOT_SIZE];
+        // The candidate (generation, scan index) that last failed to decode:
+        // the next one is the best one after it.
+        let mut passed: Option<(u32, usize)> = None;
+        while let Some((generation, index)) = self.next_candidate(&mut buffer, passed)? {
+            let Some((slot_size, sector, slot)) = Self::scan_slot(index) else {
+                return Ok(());
+            };
+            let Some((record, _)) = buffer.split_at_mut_checked(slot_size) else {
+                return Ok(());
+            };
+            self.read_slot(sector, slot, record)?;
+            if let Some((_, version, encoded_len)) = record_header(record) {
+                let located = self.cached.insert(LocatedTable::empty(generation, sector));
+                if decode_table_into(&mut located.table, record, version, encoded_len) {
+                    return Ok(());
+                }
+            }
+            self.cached = None;
+            passed = Some((generation, index));
+        }
+        Ok(())
+    }
+
+    /// The slot size, logical sector and slot of the scan's `index`-th
+    /// slot: the current geometry's slots, sector 0 then 1, then the
+    /// earlier geometry's (where the storage reads them); `None` past the
+    /// last.
+    fn scan_slot(index: usize) -> Option<(usize, usize, usize)> {
         let legacy_readable = LEGACY_SLOT_SIZE.is_multiple_of(S::READ_SIZE);
         let geometries = [
             (CHILD_JOURNAL_SLOT_SIZE, Self::SLOTS_PER_SECTOR),
             (LEGACY_SLOT_SIZE, if legacy_readable { Self::LEGACY_SLOTS_PER_SECTOR } else { 0 }),
         ];
+        let mut rest = index;
         for (slot_size, slots) in geometries {
-            let Some((record, _)) = buffer.split_at_mut_checked(slot_size) else {
-                continue;
-            };
-            for sector in 0..2 {
-                for slot in 0..slots {
-                    self.read_slot(sector, slot, record)?;
-                    let Some((generation, version, encoded_len)) = record_header(record) else {
-                        continue;
-                    };
-                    if self.cached.as_ref().is_some_and(|best| generation <= best.generation) {
-                        continue;
-                    }
-                    let Some(table) = decode_table(record, version, encoded_len) else {
-                        continue;
-                    };
-                    self.cached = Some(LocatedTable { generation, sector, table });
-                }
+            let in_geometry = slots.checked_mul(2)?;
+            if rest < in_geometry {
+                return Some((slot_size, rest.checked_div(slots)?, rest.checked_rem(slots)?));
             }
+            rest = rest.checked_sub(in_geometry)?;
         }
-        Ok(())
+        None
     }
 
     /// Start address of the logical `sector`.
@@ -1401,16 +1479,16 @@ impl<S: NorFlash, const SECTOR_SIZE: usize> ChildTableStore for ChildTableJourna
 }
 
 /// Decode the table of a committed record whose header announced `version`
-/// and `encoded_len`.
-fn decode_table(record: &[u8], version: u8, encoded_len: usize) -> Option<PersistentChildTable> {
-    let encoded = record.get(RECORD_ENCODED_OFFSET..)?.get(..encoded_len)?;
-    match version {
-        2 => PersistentChildTable::decode_v2(encoded),
-        3 => PersistentChildTable::decode_v3(encoded),
-        4 => PersistentChildTable::decode_v4(encoded),
-        _ => PersistentChildTable::decode(encoded),
-    }
-    .ok()
+/// and `encoded_len` into `table`; whether it decoded (else `table` holds
+/// an unspecified, partly decoded table).
+fn decode_table_into(table: &mut PersistentChildTable, record: &[u8], version: u8, encoded_len: usize) -> bool {
+    let Some(encoded) = record.get(RECORD_ENCODED_OFFSET..).and_then(|payload| payload.get(..encoded_len)) else {
+        return false;
+    };
+    // Versions 2 to 4 are the earlier encodings; anything else the header
+    // admits is the current one.
+    let encoding = if matches!(version, 2..=4) { version } else { RECORD_VERSION };
+    table.decode_version_into(encoded, encoding).is_ok()
 }
 
 /// `bit` when `set`, else no bit.
@@ -1907,6 +1985,40 @@ mod tests {
         let next_record = assert_some!(reference_record(5, &next), "the table fits a slot");
         assert_eq!(slot_bytes(&stored, 0, 0), Some(&next_record[..]));
         assert_eq!(journal(stored).load(), Ok(Some(next)));
+    }
+
+    #[test]
+    fn hw04_scan_passes_over_undecodable_candidates_in_preference_order() {
+        let newer = table(&[child(1, 0x0002, 8)]);
+        let older = table(&[child(2, 0x0003, 8)]);
+        // A payload with a valid CRC that does not decode (three children
+        // announced, none present).
+        let mut malformed = [0_u8; 10];
+        malformed[..8].copy_from_slice(&EPID);
+        malformed[9] = 3;
+        let mut flash = MockFlash::new();
+        // Generation 7 twice: the first in scan order does not decode, so
+        // the second of the same generation is the table, not the older
+        // generation 6 nor the undecodable generation 9.
+        let bad_seven = assert_some!(raw_record(7, RECORD_VERSION, &malformed), "the payload fits a slot");
+        assert_some!(place(&mut flash, 0, 0, &bad_seven), "the slot exists");
+        let good_seven = assert_some!(reference_record(7, &newer), "the table fits a slot");
+        assert_some!(place(&mut flash, 1, 0, &good_seven), "the slot exists");
+        let last_slot = ChildTableJournal::<MockFlash>::SLOTS_PER_SECTOR.saturating_sub(1);
+        let six = assert_some!(reference_record(6, &older), "the table fits a slot");
+        assert_some!(place(&mut flash, 0, last_slot, &six), "the slot exists");
+        let bad_nine = assert_some!(raw_record(9, RECORD_VERSION, &malformed), "the payload fits a slot");
+        assert_some!(place(&mut flash, 1, 1, &bad_nine), "the slot exists");
+        let mut store = journal(flash);
+        assert_eq!(store.load(), Ok(Some(newer)));
+        assert_eq!(store.current_location(), Ok(Some((7, 1))), "generation 7 in sector 1");
+        // Nothing decodes: no table, and no cached remnant of a failed decode.
+        let mut empty = MockFlash::new();
+        assert_some!(place(&mut empty, 0, 0, &bad_seven), "the slot exists");
+        assert_some!(place(&mut empty, 1, 1, &bad_nine), "the slot exists");
+        let mut nothing = journal(empty);
+        assert_eq!(nothing.load(), Ok(None));
+        assert!(nothing.cached.is_none(), "a failed decode leaves no cache");
     }
 
     #[test]
